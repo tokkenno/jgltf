@@ -13,12 +13,14 @@ import com.aitorgf.jgltf.examples.java.EditWithStreams as JavaEditWithStreams
 import com.aitorgf.jgltf.examples.java.ImportObj as JavaImportObj
 import com.aitorgf.jgltf.examples.java.LegacyGltf1 as JavaLegacyGltf1
 import com.aitorgf.jgltf.examples.java.MigrateGltf1 as JavaMigrateGltf1
+import com.aitorgf.jgltf.examples.java.SimplifyMesh as JavaSimplifyMesh
 import com.aitorgf.jgltf.examples.kotlin.CreateTriangle as KotlinCreateTriangle
 import com.aitorgf.jgltf.examples.kotlin.CustomExtension as KotlinCustomExtension
 import com.aitorgf.jgltf.examples.kotlin.EditWithStreams as KotlinEditWithStreams
 import com.aitorgf.jgltf.examples.kotlin.ImportObj as KotlinImportObj
 import com.aitorgf.jgltf.examples.kotlin.LegacyGltf1 as KotlinLegacyGltf1
 import com.aitorgf.jgltf.examples.kotlin.MigrateGltf1 as KotlinMigrateGltf1
+import com.aitorgf.jgltf.examples.kotlin.SimplifyMesh as KotlinSimplifyMesh
 
 /** Runs every Kotlin and Java example so that the published examples keep compiling and working. */
 class ExamplesTest {
@@ -80,6 +82,23 @@ class ExamplesTest {
             assertEquals(1, document.images.size)
             assertEquals(36, document.meshes[0].primitives[0].indices!!.count)
             assertEquals(true, document.materials[0].doubleSided)
+        }
+    }
+
+    /** Checks that both simplification examples halve the cube and copy it unchanged below the size limit. */
+    @Test
+    fun `simplification examples`() {
+        val cube = KotlinImportObj.run(directory.resolve("source"))
+        val runs = listOf(
+            { output: Path, limit: Long -> KotlinSimplifyMesh.run(cube, output, limit) },
+            { output: Path, limit: Long -> JavaSimplifyMesh.run(cube, output, limit) },
+        )
+        for ((index, run) in runs.withIndex()) {
+            val simplified = Gltf.read(run(directory.resolve("simplified$index"), 0))
+            assertEquals(emptyList(), simplified.validate())
+            assertEquals(18, simplified.meshes[0].primitives[0].indices!!.count)
+            val copied = Gltf.read(run(directory.resolve("copied$index"), Long.MAX_VALUE))
+            assertEquals(36, copied.meshes[0].primitives[0].indices!!.count)
         }
     }
 }
