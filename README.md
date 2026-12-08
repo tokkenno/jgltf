@@ -1,19 +1,16 @@
 # jgltf
 
-Biblioteca Kotlin/JVM para abrir, editar, validar y guardar glTF 1.0 y 2.0, en JSON o GLB, con manejadores de extensiones por sesión e importación de Wavefront OBJ/MTL a glTF 2.0.
+Kotlin/JVM library to open, edit, validate and save glTF 1.0 and 2.0, as JSON or GLB, with per-session extension handlers and import of Wavefront OBJ/MTL into glTF 2.0.
 
-- Archivos y streams: la biblioteca nunca cierra los streams del llamador y resuelve los recursos externos con un `ResourceResolver`.
-- Modelo tipado y árbol JSON editable sobre los mismos datos.
-- Validación con diagnósticos que indican gravedad, código y JSON Pointer.
-- Registro de extensiones por sesión, con hooks de lectura, validación y escritura. Las extensiones desconocidas se conservan.
-- glTF 1.0 nativo, incluido `KHR_binary_glTF`, sin conversión a 2.0.
-- Importación de OBJ/MTL con caras cóncavas, grupos, atributos opcionales, texturas y aproximación a PBR.
+- Validation with diagnostics that report their severity.
+- Per-session extension registry, with read, validation and write hooks. Unknown extensions are preserved.
+- Native glTF 1.0, and an explicit migration to 2.0 that reports what is lost.
+- OBJ/MTL import.
+- Mesh simplification with texture-aware quadrics.
 
-El alcance de cada versión está en [docs/cobertura.md](docs/cobertura.md) y el diseño, en [docs/diseno.md](docs/diseno.md).
+## Requirements and installation
 
-## Requisitos e instalación
-
-Requiere Java 17 o posterior. Sus dependencias son `jackson-databind` y `kotlin-stdlib`. Para compilar el proyecto hace falta un JDK 25, que genera código para Java 17 y comprueba que solo se usa la API de Java 17.
+Requires Java 17 or later. Its dependencies are `jackson-databind` and `kotlin-stdlib`. Building the project needs JDK 25, which generates code for Java 17 and checks that only the Java 17 API is used.
 
 ```kotlin
 // build.gradle.kts
@@ -31,65 +28,36 @@ dependencies {
 </dependency>
 ```
 
-## Uso rápido
+## Quick start
 
 Kotlin:
 
 ```kotlin
-val document = Gltf.read(Path.of("escena.gltf"))
-document.nodes[0].name = "Nodo editado"
+val document = Gltf.read(Path.of("scene.gltf"))
+document.nodes[0].name = "Edited node"
 val errors = document.validate().filter { it.severity == Severity.ERROR }
-Gltf.write(document, Path.of("escena.glb"))
+Gltf.write(document, Path.of("scene.glb"))
 
-val imported = ObjImporter().read(Path.of("modelo.obj"))
-Gltf.write(imported.document, Path.of("modelo.glb"))
+val imported = ObjImporter().read(Path.of("model.obj"))
+Gltf.write(imported.document, Path.of("model.glb"))
+
+val simplified = MeshSimplifier(SimplifyOptions(ratio = 0.5)).simplify(imported.document)
+Gltf.write(simplified.document, Path.of("model-simplified.glb"))
 ```
 
 Java:
 
 ```java
-GltfDocument document = Gltf.read(Path.of("escena.gltf"));
-document.getNodes().get(0).setName("Nodo editado");
+GltfDocument document = Gltf.read(Path.of("scene.gltf"));
+document.getNodes().get(0).setName("Edited node");
 List<Diagnostic> diagnostics = document.validate();
-Gltf.write(document, Path.of("escena.glb"));
+Gltf.write(document, Path.of("scene.glb"));
 
-ObjImportResult imported = new ObjImporter().read(Path.of("modelo.obj"));
-Gltf.write(imported.getDocument(), Path.of("modelo.glb"));
+ObjImportResult imported = new ObjImporter().read(Path.of("model.obj"));
+Gltf.write(imported.getDocument(), Path.of("model.glb"));
+
+SimplificationResult simplified = new MeshSimplifier(new SimplifyOptions(0.5)).simplify(imported.getDocument());
+Gltf.write(simplified.getDocument(), Path.of("model-simplified.glb"));
 ```
 
-Desde Java, los elementos nuevos se configuran con una lambda (`Consumer`): `document.getNodes().add(node -> node.setName("Raíz"))`.
-
-## Ejemplos
-
-Cada ejemplo existe en Kotlin, en [`src/examples/kotlin`](src/examples/kotlin/com/aitorgf/jgltf/examples/kotlin), y en Java, en [`src/examples/java`](src/examples/java/com/aitorgf/jgltf/examples/java). Las pruebas los ejecutan todos, así que se mantienen al día con la API.
-
-| Ejemplo | Muestra |
-|---|---|
-| `CreateTriangle` | Crear un documento con el modelo tipado (buffer, vistas, accessors, material, malla, escena), validarlo y guardarlo como glTF y GLB. |
-| `EditWithStreams` | Leer y escribir con streams propios, editar con el modelo tipado y con el árbol JSON (`extras`) y leer datos de un accessor. |
-| `CustomExtension` y `NoteExtensionHandler` | Registrar un manejador de extensión en una sesión y usarlo al validar, escribir y leer. |
-| `LegacyGltf1` | Editar diccionarios de glTF 1.0, reemplazar un shader y guardar como GLB 1 conservando la versión. |
-| `ImportObj` | Importar un OBJ con su MTL y su textura mediante un resolvedor de recursos propio y guardar como GLB. |
-
-Para ejecutar un ejemplo con Gradle, se indica su nombre y el directorio de salida:
-
-```sh
-./gradlew runExample -Pexample=kotlin.CreateTriangle --args=build/examples
-./gradlew runExample -Pexample=java.ImportObj --args=build/examples
-```
-
-## Compilación y publicación
-
-```sh
-./gradlew test                                       # pruebas, incluidos los ejemplos
-./gradlew test -PtestJavaVersion=17                  # las mismas pruebas sobre Java 17 (JDK o JRE instalado)
-./gradlew dokkaGeneratePublicationHtml               # referencia de la API en build/dokka/html
-./gradlew publishToMavenLocal                        # instala en ~/.m2
-./gradlew publishMavenPublicationToStagingRepository # repositorio con la estructura de Maven Central en build/staging-repository
-```
-
-La publicación incluye el jar, el jar de fuentes, un jar de documentación con la referencia HTML de Dokka, el POM con licencia y SCM, y los metadatos de módulo de Gradle. La versión se puede fijar con `-Pversion=1.0.0`. Para firmar los artefactos, hay que pasar la clave PGP en formato ASCII y su contraseña, por ejemplo con `ORG_GRADLE_PROJECT_signingKey` y `ORG_GRADLE_PROJECT_signingPassword`. Sin clave, no se firman.
-
-## Licencia
-
-MIT. Consulta [LICENSE](LICENSE).
+From Java, new elements are configured with a lambda (`Consumer`): `document.getNodes().add(node -> node.setName("Root"))`.
