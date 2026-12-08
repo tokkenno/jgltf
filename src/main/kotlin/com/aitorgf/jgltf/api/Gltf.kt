@@ -1,6 +1,7 @@
 package com.aitorgf.jgltf.api
 
 import com.aitorgf.jgltf.extensions.ExtensionRegistry
+import com.aitorgf.jgltf.migration.MigrationResult
 import com.aitorgf.jgltf.model.GltfDocument
 import com.aitorgf.jgltf.model.GltfVersion
 import java.io.IOException
@@ -34,6 +35,15 @@ object Gltf {
     @Throws(IOException::class)
     fun read(input: InputStream, resolver: ResourceResolver? = null): GltfDocument =
         defaultSession.read(input, resolver)
+
+    /**
+     * Migrates a glTF 1.0 document to a new glTF 2.0 document using the default session.
+     *
+     * @see GltfSession.migrate
+     */
+    @JvmStatic
+    @Throws(IOException::class)
+    fun migrate(document: GltfDocument): MigrationResult = defaultSession.migrate(document)
 
     /** Writes a document to a file, inferring the container from the path when no format is supplied. */
     @JvmStatic

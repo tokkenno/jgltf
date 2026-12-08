@@ -5,6 +5,8 @@ import com.aitorgf.jgltf.extensions.extensions
 import com.aitorgf.jgltf.extensions.hasOpaqueExtensions
 import com.aitorgf.jgltf.io.GltfIo
 import com.aitorgf.jgltf.io.PreparedGltf
+import com.aitorgf.jgltf.migration.Gltf1Migration
+import com.aitorgf.jgltf.migration.MigrationResult
 import com.aitorgf.jgltf.model.GltfDocument
 import com.aitorgf.jgltf.model.GltfVersion
 import com.fasterxml.jackson.databind.node.JsonNodeFactory
@@ -39,6 +41,23 @@ class GltfSession @JvmOverloads constructor(val registry: ExtensionRegistry = Ex
         GltfIo.read(input, resolver, registry).also { document ->
             for (context in extensions(document)) document.handlers[context.name]?.read(context)
         }
+
+    /**
+     * Migrates a glTF 1.0 document to a new glTF 2.0 document that uses this session's 2.0 extension handlers.
+     *
+     * The source document is not modified. Techniques, programs and shaders do not exist in glTF 2.0:
+     * materials are approximated with metallic-roughness and every loss is reported in
+     * [MigrationResult.diagnostics]. The new document shares the source's loaded resources and keeps
+     * relative URIs, so it should be written next to the source or as GLB.
+     *
+     * @throws IllegalArgumentException if [document] is not a glTF 1.0 document.
+     * @throws IOException if a buffer of the source document cannot be read.
+     */
+    @Throws(IOException::class)
+    fun migrate(document: GltfDocument): MigrationResult {
+        require(document.version == GltfVersion.V1_0) { "Only glTF 1.0 documents can be migrated to glTF 2.0" }
+        return Gltf1Migration(document, registry.snapshot(GltfVersion.V2_0.assetVersion)).migrate()
+    }
 
     /** Writes a prepared document to a file and closes the file stream. */
     @JvmOverloads
