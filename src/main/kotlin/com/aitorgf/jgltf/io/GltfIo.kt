@@ -25,6 +25,7 @@ import java.io.OutputStream
 import java.net.URI
 import java.net.URISyntaxException
 import java.nio.file.Files
+import java.nio.file.Path
 import java.util.Base64
 import java.util.IdentityHashMap
 
@@ -169,8 +170,16 @@ internal object GltfIo {
         }
     }
 
-    /** Builds output using [scratch] for transient JSON and legacy container data. */
-    fun prepare(document: GltfDocument, format: GltfFormat, scratch: BinaryStore): PreparedGltf {
+    /**
+     * Builds output using [scratch] for transient JSON and legacy container data.
+     * With [resources], writes glTF 2.0 buffers and images to that sibling directory.
+     */
+    fun prepare(
+        document: GltfDocument,
+        format: GltfFormat,
+        scratch: BinaryStore,
+        resources: Path? = null,
+    ): PreparedGltf {
         document.store.checkOpen()
         val root = document.json.deepCopy()
         if (assetVersion(root) != document.version) throw IOException("Changing asset.version requires a version conversion")
@@ -189,7 +198,11 @@ internal object GltfIo {
                 throw IOException("Buffer $index has no payload of the declared length")
             }
             val slice = BinarySlice(bytes, 0, length)
-            if (format == GltfFormat.GLB && index == 0) {
+            if (resources != null) {
+                val name = "buffer-$index.bin"
+                Files.newOutputStream(resources.resolve(name)).use(slice::writeTo)
+                buffer.put("uri", "${resources.fileName}/$name")
+            } else if (format == GltfFormat.GLB && index == 0) {
                 chunk = GlbBinaryChunk().also { it.append(slice) }
                 buffer.remove("uri")
             } else if (uri == null || !uri.isDataUri()) {
@@ -198,12 +211,34 @@ internal object GltfIo {
             slice
         }
         chunk?.let { GlbDracoPacking.moveViews(document, root, buffers, it) }
-        for (image in objects(root, "images")) {
+        for ((index, image) in objects(root, "images").withIndex()) {
+            if (resources != null) {
+                val source = document.images[index]
+                val bytes = source.readBytes()
+                val uri = source.uri.orEmpty()
+                val mediaType = source.mimeType ?: document.store.mediaTypes[resourceUri(image)]
+                    ?: uri.takeIf { it.startsWith("data:", ignoreCase = true) }
+                        ?.substringAfter(':')?.substringBefore(',')?.substringBefore(';')?.takeIf { it.isNotEmpty() }
+                    ?: imageMediaType(bytes.copyOf(minOf(8, bytes.size)), uri)
+                val suffix = when (mediaType) {
+                    "image/png" -> "png"
+                    "image/jpeg" -> "jpg"
+                    "image/webp" -> "webp"
+                    "image/ktx2" -> "ktx2"
+                    else -> "bin"
+                }
+                val name = "image-$index.$suffix"
+                Files.write(resources.resolve(name), bytes)
+                image.remove("bufferView")
+                image.put("mimeType", mediaType)
+                image.put("uri", "${resources.fileName}/$name")
+                continue
+            }
             val uri = resourceUri(image) ?: continue
             if (uri.isDataUri()) continue
             val bytes = resourcePayload(uri, document) ?: throw IOException("Image resource unavailable: $uri")
             val mediaType = image.get("mimeType")?.asText() ?: document.store.mediaTypes[uri]
-                ?: imageMediaType(bytes.read(0, minOf(8, bytes.size)), uri)
+                ?: imageMediaType(bytes.read(0, minOf(8, bytes.size)), uri.toString())
             embedded[image] = EmbeddedResource(BinarySlice(bytes, 0, bytes.size), mediaType)
         }
         return PreparedGltf(format, scratch.write { writeJson(it, root, embedded) }, chunk = chunk)
@@ -343,7 +378,7 @@ internal object GltfIo {
         "data:$mediaType;base64,${Base64.getEncoder().encodeToString(bytes)}"
 
     /** Recognizes core image formats from their signatures or throws if the type is unknown. */
-    private fun imageMediaType(bytes: ByteArray, uri: URI): String =
+    private fun imageMediaType(bytes: ByteArray, uri: String): String =
         when {
             bytes.take(8) == listOf(-119, 80, 78, 71, 13, 10, 26, 10).map(Int::toByte) -> "image/png"
             bytes.take(3) == listOf(-1, -40, -1).map(Int::toByte) -> "image/jpeg"

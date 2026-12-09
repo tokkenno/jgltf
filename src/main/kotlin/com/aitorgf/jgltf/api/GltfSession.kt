@@ -16,6 +16,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 
 /** Opens and creates documents with a configurable registry of glTF extension handlers.
  * @param registry The registry of extensions to load. If none are specified, no glTF extensions will be used.
@@ -93,17 +94,54 @@ class GltfSession @JvmOverloads constructor(
         withPrepared(document, format) { it.writeTo(output) }
     }
 
+    /**
+     * Writes a glTF 2.0 document to [path], with buffers and images in a new sibling directory.
+     * With [GltfFormat.GLB], the container holds a JSON chunk referencing those files.
+     * The sidecars from any previous conversion are left available for documents that still reference them.
+     *
+     * @throws IllegalArgumentException if [document] is not glTF 2.0.
+     * @throws IOException if a resource cannot be read or an output file cannot be written.
+     */
+    @JvmOverloads
+    @Throws(IOException::class)
+    fun writeSeparated(document: GltfDocument, path: Path, format: GltfFormat = formatFor(path)) {
+        require(document.version == GltfVersion.V2_0) { "Separate resources require glTF 2.0" }
+        val parent = path.toAbsolutePath().parent
+        val temporary = Files.createTempFile(parent, ".jgltf-", ".tmp")
+        var resources: Path? = null
+        try {
+            resources = Files.createTempDirectory(parent, "jgltf-resources-")
+            withPrepared(document, format, resources) { prepared ->
+                Files.newOutputStream(temporary).use { prepared.writeTo(it) }
+            }
+            Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING)
+        } catch (error: Throwable) {
+            try {
+                resources?.toFile()?.deleteRecursively()
+                Files.deleteIfExists(temporary)
+            } catch (cleanup: IOException) {
+                error.addSuppressed(cleanup)
+            }
+            throw error
+        }
+    }
+
     /** Runs extension write hooks on a copy when necessary, then packages the resources. */
-    private fun withPrepared(document: GltfDocument, format: GltfFormat, write: (PreparedGltf) -> Unit) {
+    private fun withPrepared(
+        document: GltfDocument,
+        format: GltfFormat,
+        resources: Path? = null,
+        write: (PreparedGltf) -> Unit,
+    ) {
         checkOpaqueIndices(document)
         BinaryStore(document.storage).use { scratch ->
             if (document.handlers.isEmpty()) {
-                write(GltfIo.prepare(document, format, scratch))
+                write(GltfIo.prepare(document, format, scratch, resources))
             } else {
                 document.copyForWrite().use { copy ->
                     for (context in extensions(copy)) copy.handlers[context.name]?.write(context)
                     checkOpaqueIndices(copy)
-                    write(GltfIo.prepare(copy, format, scratch))
+                    write(GltfIo.prepare(copy, format, scratch, resources))
                 }
             }
         }

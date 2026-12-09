@@ -103,18 +103,42 @@ class ObjImporter @JvmOverloads constructor(
     fun read(input: InputStream, resolver: ResourceResolver? = null): ObjImportResult =
         import(input, resolver, ObjPaths.STREAM_BASE, "input")
 
-    /** Parses the OBJ, loads its libraries and assembles the document. */
-    private fun import(input: InputStream, resolver: ResourceResolver?, base: URI, source: String): ObjImportResult {
+    /**
+     * Imports an OBJ using the explicit [materials] file in place of its `mtllib` directives.
+     * Textures are resolved relative to [materials].
+     *
+     * @throws IOException if the OBJ or MTL cannot be read or the OBJ contains no geometry.
+     */
+    @Throws(IOException::class)
+    fun readWithMaterials(path: Path, materials: Path): ObjImportResult {
+        val name = path.fileName.toString()
+        val base = ObjPaths.fileUri(name) ?: throw IOException("Cannot represent $name as a URI")
+        val mtlName = materials.fileName.toString()
+        val mtlUri = ObjPaths.fileUri(mtlName) ?: throw IOException("Cannot represent $mtlName as a URI")
+        val resolver = DirectoryResourceResolver(materials.toAbsolutePath().parent)
+        val library = mtlUri to Files.readAllBytes(materials)
+        return Files.newInputStream(path).use { import(it, resolver, base, name, library) }
+    }
+
+    /** Parses the OBJ, loads its materials and assembles the document. */
+    private fun import(
+        input: InputStream,
+        resolver: ResourceResolver?,
+        base: URI,
+        source: String,
+        explicitLibrary: Pair<URI, ByteArray>? = null,
+    ): ObjImportResult {
         val context = ImportContext(resolver, options)
         val model = ObjParser(context, source).parse(input)
-        val library = LinkedHashMap<String, MtlMaterial>()
-        for (reference in model.libraries) {
-            val loaded = context.load(ObjPaths.candidates(base, reference))
-            if (loaded == null) {
-                context.warn("missing-library", source, null, "Cannot read material library '$reference': ${context.lastError}")
-                continue
+        val libraries = if (explicitLibrary != null) sequenceOf(explicitLibrary) else model.libraries.asSequence().mapNotNull { reference ->
+            context.load(ObjPaths.candidates(base, reference)).also {
+                if (it == null) {
+                    context.warn("missing-library", source, null, "Cannot read material library '$reference': ${context.lastError}")
+                }
             }
-            val (uri, bytes) = loaded
+        }
+        val library = LinkedHashMap<String, MtlMaterial>()
+        for ((uri, bytes) in libraries) {
             for (material in MtlParser(context, uri).parse(bytes.inputStream())) {
                 if (library.putIfAbsent(material.name, material) != null) {
                     context.warn("duplicate-material", material.source, material.line, "Material '${material.name}' is already defined")

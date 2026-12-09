@@ -62,6 +62,10 @@ Gltf.write(simplified.getDocument(), Path.of("model-simplified.glb"));
 
 From Java, new elements are configured with a lambda (`Consumer`): `document.getNodes().add(node -> node.setName("Root"))`.
 
+## Command-line example
+
+The [CLI converter](examples/cli-converter/README.md) imports OBJ, Draco, glTF and GLB, applies scene transforms and mesh simplification, and writes glTF or GLB with embedded or separate resources.
+
 ## Extensions
 
 - [`jgltf-draco`](extensions/draco/README.md): Implements the `KHR_draco_mesh_compression` extension for compressing and decompressing meshes using the [Draco](https://github.com/google/draco) algorithm. Includes tools for importing Draco files (`.drc`) into existing GLTF documents.
