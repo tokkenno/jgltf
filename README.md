@@ -5,7 +5,7 @@ Kotlin/JVM library to open, edit, validate and save glTF 1.0 and 2.0, as JSON or
 - Validation with diagnostics that report their severity.
 - Per-session extension registry, with read, validation and write hooks. Unknown extensions are preserved.
 - Native glTF 1.0, and an explicit migration to 2.0 that reports what is lost.
-- OBJ/MTL import.
+- OBJ/MTL, DRC/MTL and PLY import.
 - Mesh simplification with texture-aware quadrics.
 
 ## Requirements and installation
@@ -64,7 +64,7 @@ From Java, new elements are configured with a lambda (`Consumer`): `document.get
 
 ## Command-line example
 
-The [CLI converter](examples/cli-converter/README.md) imports OBJ, Draco, glTF and GLB, applies scene transforms and mesh simplification, and writes glTF or GLB with embedded or separate resources.
+The [CLI converter](examples/cli-converter/README.md) imports OBJ, PLY, Draco, glTF and GLB, applies scene transforms and mesh simplification, and writes glTF or GLB with embedded or separate resources.
 
 ## Extensions
 

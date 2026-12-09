@@ -77,3 +77,29 @@ jobs:
         with:
           name: test-reports-draco-linux-amd64
           path: extensions/draco/build/reports/tests/test
+
+  cli-converter:
+    name: CLI converter tests on Linux amd64 and Java 17
+    needs: [core, draco]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: microsoft
+          architecture: x64
+          java-version: |
+            17
+            25
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build and test the CLI converter
+        run: >
+          ./gradlew :cli-converter:build --stacktrace
+          -Porg.gradle.java.installations.auto-detect=false
+          -Porg.gradle.java.installations.fromEnv=JAVA_HOME_17_X64,JAVA_HOME_25_X64
+      - name: Upload the CLI test report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-cli-converter-linux-amd64
+          path: examples/cli-converter/build/reports/tests/test

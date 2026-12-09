@@ -5,6 +5,7 @@ import com.aitorgf.jgltf.extensions.ExtensionRegistry
 import com.aitorgf.jgltf.extensions.draco.Draco
 import com.aitorgf.jgltf.extensions.draco.DracoExtension
 import com.aitorgf.jgltf.importer.obj.ObjImporter
+import com.aitorgf.jgltf.importer.ply.PlyImporter
 import com.aitorgf.jgltf.model.GltfDocument
 import com.aitorgf.jgltf.model.GltfVersion
 import com.aitorgf.jgltf.simplify.MeshSimplifier
@@ -63,6 +64,11 @@ private fun load(options: Options, session: GltfSession, err: PrintStream): Gltf
             val importer = ObjImporter(session = session)
             val result = options.materials?.let { importer.readWithMaterials(options.input, it) }
                 ?: importer.read(options.input)
+            result.warnings.forEach { err.println(it) }
+            result.document
+        }
+        "ply" -> {
+            val result = PlyImporter(session = session).read(options.input)
             result.warnings.forEach { err.println(it) }
             result.document
         }

@@ -4,7 +4,7 @@ import com.aitorgf.jgltf.api.GltfFormat
 import java.nio.file.Path
 
 internal const val USAGE = """Usage: cli-converter INPUT OUTPUT [options]
-  INPUT: .obj, .drc, .gltf or .glb
+  INPUT: .obj, .ply, .drc, .gltf or .glb
   --mtl FILE                  Override OBJ materials or supply materials for DRC
   --draco-attributes MAP      Draco attribute IDs, e.g. POSITION=0,TEXCOORD_0=1
                               Default: POSITION=0
@@ -38,7 +38,7 @@ internal fun parseArguments(args: Array<String>): Options {
         require(flags.put(flag, value) == null) { "Repeated option: $flag" }
     }
     val type = extension(input)
-    require(type in setOf("obj", "drc", "gltf", "glb")) { "Unsupported input format: $input" }
+    require(type in setOf("obj", "ply", "drc", "gltf", "glb")) { "Unsupported input format: $input" }
     require("--mtl" !in flags || type == "obj" || type == "drc") { "--mtl requires OBJ or DRC input" }
     require("--draco-attributes" !in flags || type == "drc") { "--draco-attributes requires DRC input" }
     val format = when (flags["--format"] ?: extension(output)) {

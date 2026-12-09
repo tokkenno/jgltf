@@ -14,6 +14,7 @@ import java.nio.file.Path
 import java.util.Base64
 import javax.imageio.ImageIO
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -143,6 +144,75 @@ class ConverterTest {
                 assertEquals(null, primitive.attributes!!.getValue("POSITION").bufferView)
                 Draco.decompress(compressed).use { decoded ->
                     assertEquals(indices, decoded.meshes[0].primitives[0].indices!!.readComponents().size)
+                }
+            }
+        }
+    }
+
+    /** Imports a polygon from PLY and exports its simplified triangles in a GLB container. */
+    @Test
+    fun convertsPly() {
+        val source = Files.writeString(directory.resolve("quad.ply"), """
+            ply
+            format ascii 1.0
+            element vertex 4
+            property float x
+            property float y
+            property float z
+            element face 1
+            property list uchar int vertex_indices
+            end_header
+            0 0 0
+            1 0 0
+            1 1 0
+            0 1 0
+            4 0 1 2 3
+        """.trimIndent())
+        val output = directory.resolve("quad.glb")
+        convert(source, output, "--simplify", "0.5", "--resources", "separate")
+        Gltf.read(output).use { model ->
+            assertEquals(emptyList(), model.validate())
+            assertEquals(3, model.scene!!.nodes!!.single().mesh!!.primitives[0].indices!!.count)
+        }
+    }
+
+    /** Resolves a PLY texture next to the input and preserves it and the corner UVs in both output layouts. */
+    @Test
+    fun convertsTexturedPly() {
+        val input = Files.createDirectory(directory.resolve("input"))
+        val texture = input.resolve("ply color.png")
+        val image = BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB)
+        image.setRGB(0, 0, 0xc0183e)
+        assertTrue(ImageIO.write(image, "png", texture.toFile()))
+        val source = Files.writeString(input.resolve("triangle.ply"), """
+            ply
+            format ascii 1.0
+            comment TextureFile ply color.png
+            element vertex 3
+            property float x
+            property float y
+            property float z
+            element face 1
+            property list uchar int vertex_indices
+            property list uchar float texcoord
+            end_header
+            0 0 0
+            1 0 0
+            0 1 0
+            3 0 1 2 6 0 0 1 0 0 1
+        """.trimIndent())
+        for ((filename, layout) in listOf("triangle.gltf" to "embedded", "triangle.glb" to "separate")) {
+            val output = directory.resolve(filename)
+            convert(source, output, "--resources", layout)
+            Gltf.read(output).use { model ->
+                assertEquals(emptyList(), model.validate())
+                val primitive = model.meshes[0].primitives[0]
+                val embedded = primitive.material!!.pbrMetallicRoughness!!.baseColorTexture!!.index!!.source!!
+                assertContentEquals(Files.readAllBytes(texture), embedded.readBytes())
+                assertContentEquals(doubleArrayOf(0.0, 1.0, 1.0, 1.0, 0.0, 0.0),
+                    primitive.attributes!!.getValue("TEXCOORD_0").readComponents())
+                if (layout == "separate") {
+                    assertTrue(Files.isRegularFile(directory.resolve(URI(assertNotNull(embedded.uri)).path)))
                 }
             }
         }
