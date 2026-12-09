@@ -5,6 +5,9 @@ import java.io.IOException
 
 /** Hooks run once per occurrence. Validation hooks should leave the document unchanged. */
 interface ExtensionHandler {
+    /** Returns the fixed, non-blank glTF name of the extension handled by this instance. */
+    fun extensionName(): String
+
     /** Processes a payload after the document and its core resources have been loaded. */
     @Throws(IOException::class)
     fun read(context: ExtensionContext) {}

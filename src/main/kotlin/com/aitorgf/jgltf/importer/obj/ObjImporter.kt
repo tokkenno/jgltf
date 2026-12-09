@@ -3,12 +3,18 @@ package com.aitorgf.jgltf.importer.obj
 import com.aitorgf.jgltf.api.DirectoryResourceResolver
 import com.aitorgf.jgltf.api.GltfSession
 import com.aitorgf.jgltf.api.ResourceResolver
+import com.aitorgf.jgltf.io.GltfIo
+import com.aitorgf.jgltf.model.GltfDocument
 import com.aitorgf.jgltf.model.GltfVersion
+import com.aitorgf.jgltf.model.material.Material
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.node.ArrayNode
 import java.io.IOException
 import java.io.InputStream
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.logging.Logger
 
 /**
  * Imports Wavefront OBJ models, their MTL libraries and their textures as glTF 2.0 documents.
@@ -30,6 +36,55 @@ class ObjImporter @JvmOverloads constructor(
     val options: ObjImportOptions = ObjImportOptions(),
     val session: GltfSession = GltfSession(),
 ) {
+    /**
+     * Appends the requested [names] from the Wavefront material library at [path] to [document].
+     * Returns the glTF materials by their original names. Texture paths are relative to [path].
+     * Logs material import warnings and continues when a texture cannot be read.
+     *
+     * @throws IllegalArgumentException if [document] is not glTF 2.0.
+     * @throws IOException if the library cannot be read or a requested material is undefined or ambiguous.
+     */
+    @Throws(IOException::class)
+    fun readMaterials(document: GltfDocument, path: Path, names: Set<String>): Map<String, Material> {
+        require(document.version == GltfVersion.V2_0) { "Materials require a glTF 2.0 document" }
+        val filename = path.fileName?.toString() ?: throw IOException("Expected an MTL file path")
+        val uri = ObjPaths.fileUri(filename) ?: throw IOException("Cannot represent $filename as a URI")
+        val context = ImportContext(DirectoryResourceResolver(path.toAbsolutePath().parent), options)
+        val definitions = Files.newInputStream(path).use { MtlParser(context, uri).parse(it) }.groupBy { it.name }
+        val selected = names.associateWith { name ->
+            definitions[name]?.singleOrNull() ?: throw IOException("Undefined or ambiguous MTL material '$name'")
+        }
+        if (selected.isEmpty()) return emptyMap()
+        val staged = document.copy()
+        val buffer = staged.buffers.add()
+        val binary = BinaryBuilder(staged, buffer)
+        val builder = PbrMaterialBuilder(staged, TextureCache(staged, binary, context), context)
+        selected.forEach { (name, definition) -> builder.build(name, definition) }
+        val bytes = binary.finish()
+        if (bytes.isEmpty()) {
+            val buffers = staged.json.withArray("buffers")
+            buffers.remove(buffers.size() - 1)
+        } else {
+            buffer.uri = GltfIo.dataUri("application/octet-stream", bytes)
+        }
+        val firstMaterial = document.materials.size
+        for (key in listOf("buffers", "bufferViews", "samplers", "images", "textures", "materials")) {
+            val from = staged.json.get(key) as? ArrayNode ?: continue
+            val start = document.json.path(key).size()
+            if (start < from.size()) {
+                val to = document.json.withArray(key)
+                for (index in start until from.size()) to.add(from[index])
+            }
+        }
+        staged.json.get("extensionsUsed")?.let { document.json.set<JsonNode>("extensionsUsed", it) }
+        val logger = Logger.getLogger(ObjImporter::class.java.name)
+        for (warning in context.warnings) {
+            val location = warning.line?.let { "${warning.source}:$it" } ?: warning.source
+            logger.warning("$location [${warning.code}] ${warning.message}")
+        }
+        return selected.keys.withIndex().associate { (index, name) -> name to document.materials[firstMaterial + index] }
+    }
+
     /**
      * Imports an OBJ file. Without [resolver], resources are opened from the file's directory.
      *

@@ -13,14 +13,14 @@ import java.nio.ByteOrder
 internal object AccessorReader {
     private val unsignedTypes = setOf(ComponentType.UNSIGNED_BYTE, ComponentType.UNSIGNED_SHORT, ComponentType.UNSIGNED_INT)
 
-    /** Decodes the accessor into a flat component array and rejects invalid binary ranges. */
-    fun read(accessor: Accessor): DoubleArray {
+    /** Decodes the accessor into a flat component array, optionally applying normalization. */
+    fun read(accessor: Accessor, normalize: Boolean = true): DoubleArray {
         val layout = ElementLayout(accessor.type ?: fail("Missing accessor type"), accessor.componentType ?: fail("Missing componentType"))
         val count = accessor.count?.takeIf { it > 0 } ?: fail("Invalid accessor count")
         val components = layout.type.componentCount
         if (count > Int.MAX_VALUE / components) fail("Accessor is too large to decode")
-        val normalized = accessor.normalized == true
-        if (normalized && layout.component in setOf(ComponentType.UNSIGNED_INT, ComponentType.FLOAT)) {
+        val normalized = accessor.normalized == true && normalize
+        if (accessor.normalized == true && layout.component in setOf(ComponentType.UNSIGNED_INT, ComponentType.FLOAT)) {
             fail("Invalid normalized componentType")
         }
         val cache = mutableMapOf<Buffer, ByteBuffer>()

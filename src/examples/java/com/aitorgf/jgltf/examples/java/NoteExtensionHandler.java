@@ -18,6 +18,12 @@ public final class NoteExtensionHandler implements ExtensionHandler {
 
     private final List<String> notes = new ArrayList<>();
 
+    /** Returns the name of the note extension. */
+    @Override
+    public String extensionName() {
+        return NAME;
+    }
+
     /**
      * Returns the notes found while reading documents, in the order they were found.
      *

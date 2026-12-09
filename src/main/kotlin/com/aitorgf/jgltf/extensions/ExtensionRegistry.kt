@@ -6,9 +6,14 @@ import java.util.concurrent.ConcurrentHashMap
 class ExtensionRegistry {
     private val handlers = ConcurrentHashMap<Pair<String, String>, ExtensionHandler>()
 
-    /** Registers a handler for a name and asset version. Duplicate registrations are rejected. */
+    /**
+     * Registers [handler] under its extension name for [assetVersion] and returns this registry.
+     *
+     * @throws IllegalArgumentException if the name or version is blank, or the pair is already registered.
+     */
     @JvmOverloads
-    fun register(name: String, handler: ExtensionHandler, assetVersion: String = "2.0"): ExtensionRegistry {
+    fun register(handler: ExtensionHandler, assetVersion: String = "2.0"): ExtensionRegistry {
+        val name = handler.extensionName()
         require(name.isNotBlank() && assetVersion.isNotBlank())
         require(handlers.putIfAbsent(assetVersion to name, handler) == null) {
             "A handler is already registered for $name in glTF $assetVersion"

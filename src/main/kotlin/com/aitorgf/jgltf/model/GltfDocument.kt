@@ -111,6 +111,13 @@ class GltfDocument internal constructor(
     /** Reports issues without rejecting an otherwise readable document. */
     fun validate(): List<Diagnostic> = if (v1 == null) GltfValidator.validate(this) else Gltf1Validator.validate(this)
 
+    /**
+     * Returns an independently editable copy with the same loaded resources and extension handlers.
+     * @throws IOException if the GLB buffer has been moved away from its required position.
+     */
+    @Throws(IOException::class)
+    fun copy(): GltfDocument = copyForWrite()
+
     /** Moves a root object and applies the corresponding changes to core reference indices. */
     internal fun moveElement(collection: String, elements: ArrayNode, from: Int, to: Int) {
         require(!json.has("extensionsUsed") && !json.has("extensionsRequired")) {

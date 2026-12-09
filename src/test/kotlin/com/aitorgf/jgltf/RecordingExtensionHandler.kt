@@ -11,6 +11,9 @@ internal class RecordingExtensionHandler(
     private val name: String,
     private val calls: MutableList<String>,
 ) : ExtensionHandler {
+    /** Returns the extension name used by the round-trip fixture. */
+    override fun extensionName(): String = name
+
     /** Records the read callback, checks its pointer, and marks the loaded payload. */
     override fun read(context: ExtensionContext) {
         calls += "read"

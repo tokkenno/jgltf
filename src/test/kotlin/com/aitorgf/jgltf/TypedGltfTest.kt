@@ -204,7 +204,7 @@ class TypedGltfTest {
         val name = "TEST_payload"
         val calls = mutableListOf<String>()
         val handler = RecordingExtensionHandler(name, calls)
-        val session = Gltf.withExtensions(ExtensionRegistry().register(name, handler))
+        val session = Gltf.withExtensions(ExtensionRegistry().register(handler))
         val source = """
             {"asset":{"version":"2.0"},"extensionsUsed":["$name"],"extensionsRequired":["$name"],
              "nodes":[{"extensions":{"$name":{"value":7}},"extras":{"extensions":{"$name":{}}}}]}

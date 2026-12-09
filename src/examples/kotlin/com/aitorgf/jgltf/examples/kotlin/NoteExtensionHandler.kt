@@ -10,6 +10,9 @@ import com.aitorgf.jgltf.validation.Severity
  * It collects the notes it reads and warns about notes without text.
  */
 class NoteExtensionHandler : ExtensionHandler {
+    /** Returns the name of the note extension. */
+    override fun extensionName(): String = NAME
+
     /** Notes found while reading documents, in the order they were found. */
     val notes = mutableListOf<String>()
 

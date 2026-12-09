@@ -3,7 +3,6 @@ package com.aitorgf.jgltf
 import com.aitorgf.jgltf.api.Gltf
 import com.aitorgf.jgltf.api.GltfFormat
 import com.aitorgf.jgltf.extensions.ExtensionContext
-import com.aitorgf.jgltf.extensions.ExtensionHandler
 import com.aitorgf.jgltf.extensions.ExtensionRegistry
 import com.aitorgf.jgltf.model.GltfVersion
 import java.io.ByteArrayOutputStream
@@ -136,7 +135,7 @@ class Gltf1Test {
     /** Checks version-specific handlers and retention of an opaque extension's named buffer reference. */
     @Test
     fun `legacy extension references retain named buffers during GLB packing`() {
-        val registry = ExtensionRegistry().register("TEST_version", LegacyProbeHandler(), "1.0")
+        val registry = ExtensionRegistry().register(LegacyProbeHandler(), "1.0")
         val session = Gltf.withExtensions(registry)
         val document = session.read("""
             {"asset":{"version":"1.0"},"extensionsUsed":["VENDOR_test","TEST_version"],

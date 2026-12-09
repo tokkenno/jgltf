@@ -20,4 +20,8 @@ class Accessor internal constructor(document: GltfDocument, json: ObjectNode) : 
     /** Reads components in glTF order, applying normalization and sparse overrides. */
     @Throws(java.io.IOException::class)
     fun readComponents(): DoubleArray = com.aitorgf.jgltf.binary.AccessorReader.read(this)
+
+    /** Reads the stored component values in glTF order, applying sparse overrides and preserving integer values. */
+    @Throws(java.io.IOException::class)
+    fun readRawComponents(): DoubleArray = com.aitorgf.jgltf.binary.AccessorReader.read(this, normalize = false)
 }

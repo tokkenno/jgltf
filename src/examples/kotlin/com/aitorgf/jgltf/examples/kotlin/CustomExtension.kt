@@ -21,12 +21,12 @@ object CustomExtension {
      */
     fun run(output: Path): List<String> {
         val handler = NoteExtensionHandler()
-        val session = Gltf.withExtensions(ExtensionRegistry().register(NoteExtensionHandler.NAME, handler))
+        val session = Gltf.withExtensions(ExtensionRegistry().register(handler))
 
         val document = session.create()
         val node = document.nodes.add { it.name = "Annotated" }
         document.scene = document.scenes.add { it.nodes = listOf(node) }
-        val note = node.editExtension(NoteExtensionHandler.NAME)
+        val note = node.editExtension(handler.extensionName())
         check(document.validate().any { it.code == "NOTE_EMPTY" }) { "The handler should report the empty note" }
         note.put("text", "Check the normals")
         check(document.validate().isEmpty()) { "The note is complete" }

@@ -1,0 +1,73 @@
+name: Draco JNI
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  draco-native:
+    name: JNI on ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-amd64, runner: ubuntu-22.04, arch: x64 }
+          - { platform: linux-aarch64, runner: ubuntu-22.04-arm, arch: arm64 }
+          - { platform: windows-amd64, runner: windows-2025, arch: x64 }
+          - { platform: windows-aarch64, runner: windows-11-arm, arch: arm64 }
+          - { platform: macos-amd64, runner: macos-15-intel, arch: x64 }
+          - { platform: macos-aarch64, runner: macos-15, arch: arm64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: microsoft
+          architecture: ${{ matrix.arch }}
+          java-version: |
+            17
+            25
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Test JNI on Java 17 and stage the library
+        shell: bash
+        run: >
+          ./gradlew :jgltf-draco:test :jgltf-draco:stageDracoNative --stacktrace
+          -Porg.gradle.java.installations.auto-detect=false
+          -Porg.gradle.java.installations.fromEnv=JAVA_HOME_17_X64,JAVA_HOME_17_ARM64,JAVA_HOME_25_X64,JAVA_HOME_25_ARM64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: extensions/draco/build/draco-native/${{ matrix.platform }}
+          if-no-files-found: error
+
+  draco-universal:
+    name: Universal Draco JAR
+    needs: native
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: microsoft
+          java-version: |
+            17
+            25
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: build/draco-natives
+      - name: Assemble and test with the bundled libraries
+        run: >
+          ./gradlew :jgltf-draco:jar :jgltf-draco:test
+          -PdracoNativesDir=build/draco-natives --stacktrace
+          -Porg.gradle.java.installations.auto-detect=false
+          -Porg.gradle.java.installations.fromEnv=JAVA_HOME_17_X64,JAVA_HOME_25_X64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jgltf-draco-universal
+          path: extensions/draco/build/libs/jgltf-draco-*-universal.jar
+          if-no-files-found: error

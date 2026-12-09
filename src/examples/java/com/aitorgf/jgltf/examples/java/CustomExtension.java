@@ -37,12 +37,12 @@ public final class CustomExtension {
      */
     public static List<String> run(Path output) throws IOException {
         NoteExtensionHandler handler = new NoteExtensionHandler();
-        GltfSession session = Gltf.withExtensions(new ExtensionRegistry().register(NoteExtensionHandler.NAME, handler));
+        GltfSession session = Gltf.withExtensions(new ExtensionRegistry().register(handler));
 
         GltfDocument document = session.create();
         Node node = document.getNodes().add(created -> created.setName("Annotated"));
         document.setScene(document.getScenes().add(scene -> scene.setNodes(List.of(node))));
-        ObjectNode note = node.editExtension(NoteExtensionHandler.NAME);
+        ObjectNode note = node.editExtension(handler.extensionName());
         if (document.validate().stream().noneMatch(diagnostic -> diagnostic.getCode().equals("NOTE_EMPTY"))) {
             throw new IllegalStateException("The handler should report the empty note");
         }
