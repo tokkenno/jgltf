@@ -218,6 +218,25 @@ class ConverterTest {
         }
     }
 
+    /** Imports a binary STL through the CLI and writes an indexed, valid GLB. */
+    @Test
+    fun convertsStl() {
+        val bytes = java.nio.ByteBuffer.allocate(134).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        bytes.position(80)
+        bytes.putInt(1)
+        floatArrayOf(0f, 0f, 1f, 0f, 0f, 0f, 2f, 0f, 0f, 0f, 3f, 0f).forEach(bytes::putFloat)
+        bytes.putShort(0)
+        val input = Files.write(directory.resolve("triangle.STL"), bytes.array())
+        val output = directory.resolve("triangle.glb")
+        convert(input, output)
+        Gltf.read(output).use { model ->
+            assertEquals(emptyList(), model.validate())
+            val primitive = model.scene!!.nodes!!.single().mesh!!.primitives[0]
+            assertEquals(3, primitive.indices!!.count)
+            assertEquals(listOf(2.0, 3.0, 0.0), primitive.attributes!!.getValue("POSITION").max)
+        }
+    }
+
     /** Migrates legacy JSON to glTF 2.0 before writing a GLB container. */
     @Test
     fun migratesGltf1() {
