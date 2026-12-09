@@ -9,13 +9,14 @@ import java.io.IOException
 internal data class DracoPrimitive(val view: BufferView, val ids: Map<String, Int>) {
     /** Copies precisely the Draco byte range, checking it against the buffer's declared size. */
     fun readBytes(): ByteArray {
-        val bytes = view.buffer?.readBytes() ?: throw IOException("Missing Draco buffer")
+        val buffer = view.buffer ?: throw IOException("Missing Draco buffer")
+        val size = buffer.byteLength ?: throw IOException("Missing Draco buffer length")
         val offset = view.byteOffset ?: 0
         val length = view.byteLength ?: throw IOException("Missing Draco buffer length")
-        if (offset < 0 || length <= 0 || offset.toLong() + length > bytes.size) {
+        if (offset < 0 || length <= 0 || offset.toLong() + length > size) {
             throw IOException("Draco buffer view is out of bounds")
         }
-        return bytes.copyOfRange(offset, offset + length)
+        return buffer.readBytes(offset, length)
     }
 
     companion object {

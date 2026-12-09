@@ -2,6 +2,7 @@ package com.aitorgf.jgltf.extensions.draco
 
 import com.aitorgf.jgltf.api.Gltf
 import com.aitorgf.jgltf.api.GltfFormat
+import com.aitorgf.jgltf.api.GltfStorage
 import com.aitorgf.jgltf.extensions.ExtensionRegistry
 import com.aitorgf.jgltf.importer.obj.ObjImporter
 import com.aitorgf.jgltf.model.accessor.AccessorType
@@ -11,6 +12,8 @@ import com.aitorgf.jgltf.simplify.MeshSimplifier
 import com.aitorgf.jgltf.simplify.SimplifyOptions
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Base64
@@ -25,6 +28,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlin.math.abs
 import org.junit.jupiter.api.io.TempDir
 
 /** Exercises the bundled Draco JNI codec through the Java 17 document API. */
@@ -70,6 +74,98 @@ class DracoTest {
             val primitive = restored.meshes[0].primitives[0]
             assertContentEquals(positions, primitive.attributes!!.getValue("POSITION").readComponents())
             assertContentEquals(indices, primitive.indices!!.readComponents())
+        }
+    }
+
+    /** Packs Draco data into the BIN chunk and keeps the original buffer layout unchanged. */
+    @Test
+    fun writesDracoViewsIntoGlbBin() {
+        for (storage in GltfStorage.entries) {
+            val configured = Gltf.withExtensions(ExtensionRegistry().register(DracoExtension), storage)
+            configured.create().use { document ->
+                // Reserve buffer zero for unrelated bytes so the Draco view initially lives elsewhere.
+                val prefix = byteArrayOf(7, 11, 13)
+                document.addBuffer(prefix)
+                val primitive = Draco.importMesh(document, fixture, ids).primitives[0]
+                val index = primitive.extensions!!.path(DracoExtension.NAME).path("bufferView").intValue()
+                val before = document.bufferViews[index].json.deepCopy()
+                assertTrue(before.path("buffer").intValue() > 0)
+                val path = directory.resolve("packed-${storage.name}.glb")
+                configured.write(document, path)
+                assertEquals(before, document.bufferViews[index].json)
+
+                configured.read(path).use { loaded ->
+                    val view = loaded.bufferViews[index]
+                    assertEquals(0, view.json.path("buffer").intValue())
+                    assertEquals(null, loaded.buffers[0].uri)
+                    assertContentEquals(prefix, loaded.buffers[0].readBytes(0, prefix.size))
+                    assertContentEquals(fixture, view.buffer!!.readBytes(view.byteOffset!!, view.byteLength!!))
+                    assertEquals(emptyList(), loaded.validate())
+                    Draco.decompress(loaded).use {
+                        assertEquals(6, it.meshes[0].primitives[0].indices!!.count)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Applies configurable lossy position quantization and writes a matching standard fallback. */
+    @Test
+    fun configurablePositionQuantization() {
+        val source = session.create()
+        val positions = floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 0.3333f, 0.8f, 0f)
+        val bytes = ByteBuffer.allocate(positions.size * Float.SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+        positions.forEach(bytes::putFloat)
+        val buffer = source.addBuffer(bytes.array())
+        val view = source.bufferViews.add {
+            it.buffer = buffer
+            it.byteLength = bytes.capacity()
+        }
+        val accessor = source.accessors.add {
+            it.bufferView = view
+            it.count = 3
+            it.type = AccessorType.VEC3
+            it.componentType = ComponentType.FLOAT
+            it.min = listOf(0.0, 0.0, 0.0)
+            it.max = listOf(1.0, 0.8, 0.0)
+        }
+        source.meshes.add().primitives.add { it.attributes = mapOf("POSITION" to accessor) }
+        val original = accessor.readComponents()
+        val errors = listOf(8, 16).map { bits ->
+            Draco.compress(source, DracoQuantization(positionBits = bits)).use { compressed ->
+                val fallback = compressed.meshes[0].primitives[0].attributes!!.getValue("POSITION").readComponents()
+                Draco.decompress(compressed).use { decoded ->
+                    assertContentEquals(fallback, decoded.meshes[0].primitives[0].attributes!!.getValue("POSITION").readComponents())
+                }
+                fallback.indices.maxOf { abs(fallback[it] - original[it]) }
+            }
+        }
+        assertTrue(errors[0] in 0.00001..0.004)
+        assertTrue(errors[1] < errors[0])
+        assertContentEquals(original, accessor.readComponents())
+        assertFailsWith<IllegalArgumentException> { DracoQuantization(positionBits = 31) }
+        assertFailsWith<IllegalArgumentException> { DracoQuantization(normalBits = 1) }
+    }
+
+    /** Imports into a disk-backed scene and keeps transformed resources after the source closes. */
+    @Test
+    fun diskBackedImportAndDecompression() {
+        val diskSession = Gltf.withExtensions(ExtensionRegistry().register(DracoExtension), GltfStorage.FILESYSTEM)
+        val restored = diskSession.create().use { document ->
+            val mesh = Draco.importMesh(document, fixture, ids)
+            val node = document.nodes.add { it.mesh = mesh }
+            document.scene = document.scenes.add { it.nodes = listOf(node) }
+            assertFalse("base64" in document.json.toString())
+            Draco.decompress(document)
+        }
+        restored.use {
+            val output = directory.resolve("disk-draco.glb")
+            diskSession.write(it, output)
+            Gltf.read(output).use { reopened ->
+                assertEquals(emptyList(), reopened.validate())
+                val primitive = reopened.scene!!.nodes!!.single().mesh!!.primitives[0]
+                assertEquals(6, primitive.indices!!.readComponents().size)
+            }
         }
     }
 

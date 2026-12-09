@@ -62,8 +62,8 @@ internal class NativeDracoCodec {
         }
     }
 
-    /** Encodes [geometry] with its raw component types and returns the resulting unique IDs. */
-    fun encode(geometry: DracoMeshData): DracoEncodedMesh {
+    /** Encodes geometry, applying [quantization] to floating-point attributes and preserving integer values. */
+    fun encode(geometry: DracoMeshData, quantization: DracoQuantization = DracoQuantization()): DracoEncodedMesh {
         ensureLoaded()
         val bytes = ByteArrayOutputStream()
         DataOutputStream(bytes).use { output ->
@@ -79,7 +79,10 @@ internal class NativeDracoCodec {
             }
         }
         val ids = IntArray(geometry.attributes.size)
-        val encoded = encodeNative(bytes.toByteArray(), ids)
+        val bits = geometry.attributes.map { (semantic, attribute) ->
+            if (attribute.componentType == ComponentType.FLOAT) quantization.bitsFor(semantic) else 0
+        }.toIntArray()
+        val encoded = encodeNative(bytes.toByteArray(), ids, bits)
         return DracoEncodedMesh(encoded, geometry.attributes.keys.zip(ids.toList()).toMap())
     }
 
@@ -104,6 +107,6 @@ internal class NativeDracoCodec {
     /** Decodes and returns the geometry in the JNI binary representation. */
     private external fun decodeNative(bytes: ByteArray, ids: IntArray, materials: Boolean): ByteArray
 
-    /** Encodes the JNI geometry representation and fills [ids] with encoded attribute identifiers. */
-    private external fun encodeNative(bytes: ByteArray, ids: IntArray): ByteArray
+    /** Encodes the JNI geometry with per-attribute [bits] and fills [ids] with encoded attribute identifiers. */
+    private external fun encodeNative(bytes: ByteArray, ids: IntArray, bits: IntArray): ByteArray
 }

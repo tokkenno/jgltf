@@ -7,28 +7,28 @@ import com.aitorgf.jgltf.model.accessor.AccessorType
 import com.aitorgf.jgltf.model.accessor.ComponentType
 import com.aitorgf.jgltf.model.buffer.Buffer
 import java.io.IOException
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import com.aitorgf.jgltf.io.BinaryPayload
+import com.aitorgf.jgltf.model.buffer.BufferView
 
 private val componentTypes = ComponentType.entries.associateBy { it.id }
 
 /** Checks buffers, buffer views, and accessor layouts in the document. */
 internal fun Structure.validateBinary(document: GltfDocument) {
-    val payloads = mutableMapOf<Buffer, ByteArray>()
+    val payloads = mutableMapOf<Buffer, BinaryPayload>()
     objects("buffers") { index ->
         val length = integer("byteLength", required = true, min = 1)
         string("uri")
         if (references != null) return@objects
         val buffer = document.buffers[index]
         val bytes = try {
-            document.bufferBytes(buffer)
+            document.rawBufferPayload(buffer)
         } catch (error: IOException) {
             error("uri", "INVALID_RESOURCE", error.message ?: "Invalid buffer resource")
             return@objects
         }
         if (bytes == null || (length != null && bytes.size < length)) {
             error("", "BUFFER_DATA", "Buffer has no payload of the declared length")
-        } else {
+        } else if (length != null) {
             payloads[buffer] = bytes
         }
     }
@@ -49,7 +49,7 @@ internal fun Structure.validateBinary(document: GltfDocument) {
 }
 
 /** Checks the accessor's component metadata, bounds, alignment, and sparse storage. */
-private fun Structure.validateAccessor(document: GltfDocument, payloads: Map<Buffer, ByteArray>) {
+private fun Structure.validateAccessor(document: GltfDocument, payloads: Map<Buffer, BinaryPayload>) {
     val view = ref("bufferView", "bufferViews")?.let(document.bufferViews::getOrNull)
     val offset = integer("byteOffset") ?: 0
     val component = code("componentType", componentTypes.keys, required = true)?.let(componentTypes::get)
@@ -85,28 +85,33 @@ private fun Structure.validateAccessor(document: GltfDocument, payloads: Map<Buf
         obj("indices", required = true) {
             val indexType = code("componentType", setOf(5121, 5123, 5125), required = true)?.let(componentTypes::get)
             val indexLayout = indexType?.let { ElementLayout(AccessorType.SCALAR, it) }
-            val range = sparseRange(document, indexLayout, sparseCount, payloads)
-            if (range != null && indexType != null && sparseCount != null && count != null) {
+            val view = sparseView(document, indexLayout, sparseCount)
+            val buffer = view?.buffer
+            val payload = buffer?.let(payloads::get)
+            if (view != null && payload != null && indexType != null && indexLayout != null && sparseCount != null && count != null) {
                 try {
-                    AccessorReader.checkIndices(range, indexType, sparseCount, count)
+                    payload.reader(buffer.byteLength!!).use { reader ->
+                        val range = AccessorReader.dataRange(reader, view, node.path("byteOffset").asInt(),
+                            sparseCount, indexLayout, false)
+                        AccessorReader.checkIndices(range, indexType, sparseCount, count)
+                    }
                 } catch (error: IOException) {
                     error("", "SPARSE_INDICES", error.message ?: "Invalid sparse indices")
                 }
             }
         }
         obj("values", required = true) {
-            sparseRange(document, layout, sparseCount, payloads)
+            sparseView(document, layout, sparseCount)
         }
     }
 }
 
 /** Checks the packed range of a sparse index or value array and returns its view when available. */
-private fun Structure.sparseRange(
+private fun Structure.sparseView(
     document: GltfDocument,
     layout: ElementLayout?,
     count: Int?,
-    payloads: Map<Buffer, ByteArray>,
-): com.aitorgf.jgltf.binary.AccessorData? {
+): BufferView? {
     val view = ref("bufferView", "bufferViews", required = true)?.let(document.bufferViews::getOrNull)
     val offset = integer("byteOffset") ?: 0
     if (view == null) return null
@@ -120,14 +125,5 @@ private fun Structure.sparseRange(
         error("byteOffset", "SPARSE_RANGE", "Sparse accessor range or alignment is invalid")
         return null
     }
-    val buffer = view.buffer ?: return null
-    val bytes = payloads[buffer] ?: return null
-    val limit = buffer.byteLength?.takeIf { it in 1..bytes.size } ?: return null
-    val data = ByteBuffer.wrap(bytes, 0, limit).order(ByteOrder.LITTLE_ENDIAN)
-    return try {
-        AccessorReader.dataRange(data, view, offset, count, layout, false)
-    } catch (error: IOException) {
-        error("bufferView", "SPARSE_RANGE", error.message ?: "Invalid sparse buffer view")
-        null
-    }
+    return view
 }

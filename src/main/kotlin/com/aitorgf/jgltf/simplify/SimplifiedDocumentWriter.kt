@@ -1,7 +1,10 @@
 package com.aitorgf.jgltf.simplify
 
 import com.aitorgf.jgltf.extensions.extensionNames
-import com.aitorgf.jgltf.io.GltfIo
+import com.aitorgf.jgltf.io.BinaryAppender
+import com.aitorgf.jgltf.io.BinaryPayload
+import com.aitorgf.jgltf.io.BinarySlice
+import com.aitorgf.jgltf.io.BinaryStore
 import com.aitorgf.jgltf.model.GltfDocument
 import com.aitorgf.jgltf.model.accessor.AccessorType
 import com.aitorgf.jgltf.model.accessor.ComponentType
@@ -11,7 +14,6 @@ import com.aitorgf.jgltf.validation.Severity
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ArrayNode
 import com.fasterxml.jackson.databind.node.ObjectNode
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -30,7 +32,6 @@ import kotlin.math.roundToLong
  */
 internal class SimplifiedDocumentWriter(private val source: GltfDocument, private val diagnostics: MutableList<Diagnostic>) {
     private val root: ObjectNode = source.json.deepCopy()
-    private val body = ByteArrayOutputStream()
     private val newViews = mutableListOf<ObjectNode>()
     private val oldViewCount = root.path("bufferViews").size()
 
@@ -40,23 +41,31 @@ internal class SimplifiedDocumentWriter(private val source: GltfDocument, privat
      * @throws IOException if the data of a buffer view that is kept cannot be read.
      */
     fun write(outputs: Map<Int, List<PrimitiveOutput>>): GltfDocument {
-        if (outputs.isEmpty()) return GltfDocument(root, source.resources, source.binaryBuffer, source.handlers)
-        for ((mesh, primitives) in outputs) {
-            for (output in primitives) replace(root.path("meshes").path(mesh).path("primitives").path(output.input.index) as ObjectNode, output)
+        if (outputs.isEmpty()) return source.copyWith(root)
+        return BinaryStore(source.storage).use { scratch ->
+            val generated = scratch.write { output ->
+                val body = BinaryAppender(output)
+                for ((mesh, primitives) in outputs) {
+                    for (primitive in primitives) {
+                        val target = root.path("meshes").path(mesh).path("primitives").path(primitive.input.index) as ObjectNode
+                        replace(target, primitive, body)
+                    }
+                }
+                body.align()
+            }
+            val unsafe = extensionNames(source).filterNot { name -> SAFE_EXTENSIONS.any { name.startsWith(it) } }
+            if (unsafe.isEmpty()) compact(generated, scratch) else appendBuffer(unsafe, generated)
         }
-        val unsafe = extensionNames(source).filterNot { name -> SAFE_EXTENSIONS.any { name.startsWith(it) } }
-        if (unsafe.isNotEmpty()) return appendBuffer(unsafe)
-        return compact()
     }
 
     /** Points a primitive at new accessors for its simplified vertices and triangle list. */
-    private fun replace(primitive: ObjectNode, output: PrimitiveOutput) {
+    private fun replace(primitive: ObjectNode, output: PrimitiveOutput, body: BinaryAppender) {
         val input = output.input
         val attributes = primitive.putObject("attributes")
         val position = input.positionSource
         attributes.put(
             "POSITION",
-            accessor(output.positions, output.vertexCount, AccessorType.VEC3, position.componentType ?: ComponentType.FLOAT,
+            accessor(body, output.positions, output.vertexCount, AccessorType.VEC3, position.componentType ?: ComponentType.FLOAT,
                 position.normalized == true, true, position.name, VERTEX_TARGET),
         )
         val targets = primitive.get("targets") as? ArrayNode
@@ -65,13 +74,13 @@ internal class SimplifiedDocumentWriter(private val source: GltfDocument, privat
             for (vertex in 0 until output.vertexCount) {
                 System.arraycopy(output.records, vertex * input.stride + spec.offset, values, vertex * spec.components, spec.components)
             }
-            val index = accessor(values, output.vertexCount, spec.type, spec.componentType, spec.normalized, spec.bounds,
+            val index = accessor(body, values, output.vertexCount, spec.type, spec.componentType, spec.normalized, spec.bounds,
                 spec.source.name, if (spec.target < 0) VERTEX_TARGET else null)
             if (spec.target < 0) attributes.put(spec.name, index) else (targets?.get(spec.target) as? ObjectNode)?.put(spec.name, index)
         }
         val indexType = if (output.vertexCount <= 65535) ComponentType.UNSIGNED_SHORT else ComponentType.UNSIGNED_INT
         val indices = DoubleArray(output.indices.size) { output.indices[it].toDouble() }
-        primitive.put("indices", accessor(indices, indices.size, AccessorType.SCALAR, indexType, false, false, null, INDEX_TARGET))
+        primitive.put("indices", accessor(body, indices, indices.size, AccessorType.SCALAR, indexType, false, false, null, INDEX_TARGET))
         primitive.remove("mode")
     }
 
@@ -83,6 +92,7 @@ internal class SimplifiedDocumentWriter(private val source: GltfDocument, privat
      * @param target view target, or null for morph target data, which may also be read by other means.
      */
     private fun accessor(
+        body: BinaryAppender,
         values: DoubleArray, count: Int, type: AccessorType, componentType: ComponentType, normalized: Boolean,
         bounds: Boolean, name: String?, target: Int?,
     ): Int {
@@ -100,9 +110,7 @@ internal class SimplifiedDocumentWriter(private val source: GltfDocument, privat
                 if (stored > max[c]) max[c] = stored
             }
         }
-        while (body.size() % 4 != 0) body.write(0)
-        val offset = body.size()
-        body.write(bytes.array(), 0, count * stride)
+        val offset = body.append(bytes.array(), count * stride)
         val views = root.withArrayProperty("bufferViews")
         val view = views.addObject().put("byteOffset", offset).put("byteLength", maxOf(1, count * stride))
         if (stride != element) view.put("byteStride", stride)
@@ -154,20 +162,26 @@ internal class SimplifiedDocumentWriter(private val source: GltfDocument, privat
     }
 
     /** Keeps every index and stores the new data in an extra embedded buffer. */
-    private fun appendBuffer(extensions: List<String>): GltfDocument {
-        while (body.size() % 4 != 0) body.write(0)
+    private fun appendBuffer(extensions: List<String>, generated: BinaryPayload): GltfDocument {
         val buffers = root.withArrayProperty("buffers")
-        buffers.addObject().put("byteLength", body.size()).put("uri", GltfIo.dataUri("application/octet-stream", body.toByteArray()))
+        buffers.addObject().put("byteLength", generated.size)
         newViews.forEach { it.put("buffer", buffers.size() - 1) }
         diagnostics += Diagnostic(
             Severity.WARNING, "SPACE_NOT_RECLAIMED", "",
             "The replaced geometry was kept because ${extensions.joinToString()} may reference accessors or buffer views",
         )
-        return GltfDocument(root, source.resources, source.binaryBuffer, source.handlers)
+        val document = source.copyWith(root)
+        try {
+            document.assignBuffer(document.buffers[buffers.size() - 1], document.store.retain(generated))
+            return document
+        } catch (error: Throwable) {
+            document.close()
+            throw error
+        }
     }
 
     /** Removes unused accessors and views, renumbers their references and packs every view into buffer 0. */
-    private fun compact(): GltfDocument {
+    private fun compact(generated: BinaryPayload, scratch: BinaryStore): GltfDocument {
         val accessors = root.withArrayProperty("accessors")
         val views = root.withArrayProperty("bufferViews")
         val usedAccessors = sortedSetOf<Int>()
@@ -197,7 +211,7 @@ internal class SimplifiedDocumentWriter(private val source: GltfDocument, privat
         val viewIndex = usedViews.withIndex().associate { it.value to it.index }
 
         val updates = mutableListOf<() -> Unit>()
-        GltfValidator.visitReferences(GltfDocument(root, source.resources, null)) { collection, index, update ->
+        GltfValidator.visitReferences(GltfDocument(root, emptyMap(), null)) { collection, index, update ->
             val mapped = when (collection) {
                 "accessors" -> accessorIndex[index]
                 "bufferViews" -> viewIndex[index]
@@ -207,20 +221,36 @@ internal class SimplifiedDocumentWriter(private val source: GltfDocument, privat
         }
         updates.forEach { it() }
 
-        val packed = ByteArrayOutputStream()
-        val bodyBytes = body.toByteArray()
-        val payloads = HashMap<Int, ByteArray>()
-        val keptViews = usedViews.map { index ->
-            val view = views[index] as ObjectNode
-            val offset = view.path("byteOffset").asInt(0)
-            val length = view.path("byteLength").asInt(0)
-            val bytes = if (index >= oldViewCount) bodyBytes else payloads.getOrPut(view.path("buffer").asInt(-1)) { bufferBytes(view.path("buffer").asInt(-1)) }
-            if (offset < 0 || length < 0 || offset.toLong() + length > bytes.size) throw IOException("Buffer view $index is out of bounds")
-            while (packed.size() % 4 != 0) packed.write(0)
-            view.put("buffer", 0).put("byteOffset", packed.size())
-            packed.write(bytes, offset, length)
-            view
+        val packed = scratch.write { output ->
+            val appender = BinaryAppender(output)
+            val payloads = HashMap<Int, BinaryPayload>()
+            for (index in usedViews) {
+                val view = views[index] as ObjectNode
+                val offset = view.path("byteOffset").asInt(0)
+                val length = view.path("byteLength").asInt(0)
+                val sourceIndex = view.path("buffer").asInt(-1)
+                val bytes = if (index >= oldViewCount) generated else payloads.getOrPut(sourceIndex) { bufferPayload(sourceIndex) }
+                val limit = if (index >= oldViewCount) generated.size else source.buffers[sourceIndex].byteLength!!
+                if (offset < 0 || length < 0 || offset.toLong() + length > limit) {
+                    throw IOException("Buffer view $index is out of bounds")
+                }
+                val start = appender.append(BinarySlice(bytes, offset, length))
+                view.put("buffer", 0).put("byteOffset", start)
+            }
+            appender.align()
         }
+        return finishCompaction(accessors, views, usedAccessors, usedViews, packed)
+    }
+
+    /** Replaces root arrays with compacted entries and installs the new binary payload. */
+    private fun finishCompaction(
+        accessors: ArrayNode,
+        views: ArrayNode,
+        usedAccessors: Set<Int>,
+        usedViews: Set<Int>,
+        packed: BinaryPayload,
+    ): GltfDocument {
+        val keptViews = usedViews.map { views[it] }
         val keptAccessors = usedAccessors.map { accessors[it] }
         accessors.removeAll()
         keptAccessors.forEach(accessors::add)
@@ -230,17 +260,16 @@ internal class SimplifiedDocumentWriter(private val source: GltfDocument, privat
         if (accessors.isEmpty) root.remove("accessors")
         if (views.isEmpty) {
             root.remove("bufferViews")
-            return GltfDocument(root, source.resources, null, source.handlers)
+            return source.copyWith(root, null)
         }
-        while (packed.size() % 4 != 0) packed.write(0)
-        root.putArray("buffers").addObject().put("byteLength", packed.size())
-        return GltfDocument(root, source.resources, packed.toByteArray(), source.handlers)
+        root.putArray("buffers").addObject().put("byteLength", packed.size)
+        return source.copyWith(root, packed)
     }
 
-    /** Returns the payload of a source buffer without copying it. */
-    private fun bufferBytes(index: Int): ByteArray {
+    /** Looks up a source buffer without loading the complete payload. */
+    private fun bufferPayload(index: Int): BinaryPayload {
         val buffer = source.buffers.getOrNull(index) ?: throw IOException("Unknown buffer $index")
-        return source.bufferBytes(buffer) ?: throw IOException("Buffer $index has no payload")
+        return source.bufferPayload(buffer) ?: throw IOException("Buffer $index has no payload")
     }
 
     /** Returns an integer JSON value as an `Int`, or null. */

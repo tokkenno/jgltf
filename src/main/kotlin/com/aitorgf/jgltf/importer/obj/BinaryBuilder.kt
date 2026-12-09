@@ -1,5 +1,6 @@
 package com.aitorgf.jgltf.importer.obj
 
+import com.aitorgf.jgltf.io.BinaryAppender
 import com.aitorgf.jgltf.model.GltfDocument
 import com.aitorgf.jgltf.model.accessor.Accessor
 import com.aitorgf.jgltf.model.accessor.AccessorType
@@ -7,7 +8,6 @@ import com.aitorgf.jgltf.model.accessor.ComponentType
 import com.aitorgf.jgltf.model.buffer.Buffer
 import com.aitorgf.jgltf.model.buffer.BufferTarget
 import com.aitorgf.jgltf.model.buffer.BufferView
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -18,14 +18,15 @@ import java.nio.ByteOrder
  * @param document document that receives the views and accessors.
  * @param buffer buffer descriptor whose byte length [finish] sets.
  */
-internal class BinaryBuilder(private val document: GltfDocument, private val buffer: Buffer) {
-    private val output = ByteArrayOutputStream()
+internal class BinaryBuilder(
+    private val document: GltfDocument,
+    private val buffer: Buffer,
+    private val output: BinaryAppender,
+) {
 
     /** Appends [bytes] after padding and returns a view of them with an optional [target]. */
     fun view(bytes: ByteArray, target: BufferTarget?): BufferView {
-        pad()
-        val offset = output.size()
-        output.write(bytes)
+        val offset = output.append(bytes)
         return document.bufferViews.add {
             it.buffer = buffer
             if (offset > 0) it.byteOffset = offset
@@ -81,15 +82,8 @@ internal class BinaryBuilder(private val document: GltfDocument, private val buf
         }
     }
 
-    /** Pads the data to a multiple of four bytes, records the buffer length and returns the bytes. */
-    fun finish(): ByteArray {
-        pad()
-        buffer.byteLength = output.size()
-        return output.toByteArray()
-    }
-
-    /** Appends zero bytes until the length is a multiple of four. */
-    private fun pad() {
-        while (output.size() % 4 != 0) output.write(0)
+    /** Pads the data to a multiple of four bytes and records the buffer length. */
+    fun finish() {
+        buffer.byteLength = output.align()
     }
 }

@@ -32,4 +32,4 @@ internal fun OutputStream.writeUInt(value: Long) {
 }
 
 /** Rounds the payload length up to a multiple of four without integer overflow. */
-internal fun paddedSize(bytes: ByteArray): Long = (bytes.size.toLong() + 3) and -4L
+internal fun paddedSize(size: Int): Long = (size.toLong() + 3) and -4L

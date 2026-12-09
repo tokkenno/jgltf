@@ -1,5 +1,8 @@
 package com.aitorgf.jgltf.importer.obj
 
+import com.aitorgf.jgltf.api.GltfStorage
+import com.aitorgf.jgltf.io.BinaryAppender
+import com.aitorgf.jgltf.io.BinaryStore
 import com.aitorgf.jgltf.extensions.ExtensionHandler
 import com.aitorgf.jgltf.model.GltfDocument
 import com.aitorgf.jgltf.model.accessor.Accessor
@@ -24,6 +27,7 @@ internal class GltfAssembler(
     private val handlers: Map<String, ExtensionHandler>,
     private val context: ImportContext,
     private val source: String,
+    private val storage: GltfStorage,
 ) {
     /**
      * Returns a document with a default scene containing every object of [model]. A primitive without
@@ -34,9 +38,28 @@ internal class GltfAssembler(
     fun assemble(model: ObjModel, library: Map<String, MtlMaterial>): GltfDocument {
         val root = JsonNodeFactory.instance.objectNode()
         root.putObject("asset").put("version", "2.0").put("generator", "jgltf OBJ importer")
-        val document = GltfDocument(root, emptyMap(), null, handlers)
-        val buffer = document.buffers.add()
-        val binary = BinaryBuilder(document, buffer)
+        val store = BinaryStore(storage)
+        try {
+            val document = GltfDocument(root, store, null, handlers)
+            val buffer = document.buffers.add()
+            val payload = store.write { output ->
+                val binary = BinaryBuilder(document, buffer, BinaryAppender(output))
+                buildScene(document, binary, model, library)
+                binary.finish()
+            }
+            return GltfDocument(root, store, payload, handlers)
+        } catch (error: Throwable) {
+            try {
+                store.close()
+            } catch (cleanup: java.io.IOException) {
+                error.addSuppressed(cleanup)
+            }
+            throw error
+        }
+    }
+
+    /** Builds scene objects and appends their geometry and images to [binary]. */
+    private fun buildScene(document: GltfDocument, binary: BinaryBuilder, model: ObjModel, library: Map<String, MtlMaterial>) {
         val materials = PbrMaterialBuilder(document, TextureCache(document, binary, context), context)
         val created = HashMap<String?, Material>()
 
@@ -89,7 +112,5 @@ internal class GltfAssembler(
             }
         }
         document.scene = document.scenes.add { it.nodes = roots }
-        val bytes = binary.finish()
-        return GltfDocument(root, emptyMap(), bytes, handlers)
     }
 }

@@ -1,10 +1,12 @@
 package com.aitorgf.jgltf.internal.codec.v1
 
+import com.aitorgf.jgltf.io.BinarySlice
 import com.aitorgf.jgltf.io.GltfIo
 import com.aitorgf.jgltf.model.GltfDocument
 import com.aitorgf.jgltf.model.intOrNull
 import com.fasterxml.jackson.databind.node.ObjectNode
 import java.io.IOException
+import java.io.InputStream
 import javax.imageio.ImageIO
 import javax.imageio.stream.MemoryCacheImageInputStream
 
@@ -23,37 +25,47 @@ internal object LegacyResources {
     }
 
     /** Returns bytes restricted to the buffer's declared length, defaulting to the payload size when omitted. */
-    fun buffer(document: GltfDocument, id: String, node: ObjectNode): ByteArray {
-        val bytes = document.binaryBytes(node) ?: GltfIo.bytesFor(document, node)
+    fun buffer(document: GltfDocument, id: String, node: ObjectNode): ByteArray = bufferSlice(document, id, node).read()
+
+    /** Returns the buffer payload restricted to its declared length. */
+    fun bufferSlice(document: GltfDocument, id: String, node: ObjectNode): BinarySlice {
+        val bytes = document.binaryPayload(node) ?: GltfIo.payloadFor(document, node)
             ?: throw IOException("No payload for buffer $id")
         val length = nonNegative(node, "byteLength", bytes.size)
         if (length > bytes.size) throw IOException("Buffer $id is shorter than byteLength")
-        return if (length == bytes.size) bytes else bytes.copyOf(length)
+        return BinarySlice(bytes, 0, length)
     }
 
     /** Extracts the requested buffer view and checks its byte range. */
-    fun view(document: GltfDocument, id: String): ByteArray {
+    fun view(document: GltfDocument, id: String): ByteArray = viewSlice(document, id).read()
+
+    /** Resolves a buffer view without loading its backing buffer. */
+    fun viewSlice(document: GltfDocument, id: String): BinarySlice {
         val view = document.json.path("bufferViews").get(id) as? ObjectNode
             ?: throw IOException("Unknown bufferView ID: $id")
         val bufferId = view.get("buffer")?.textValue() ?: throw IOException("Missing buffer ID for bufferView $id")
         val buffer = document.json.path("buffers").get(bufferId) as? ObjectNode
             ?: throw IOException("Unknown buffer ID: $bufferId")
-        val bytes = buffer(document, bufferId, buffer)
+        val bytes = bufferSlice(document, bufferId, buffer)
         val offset = nonNegative(view, "byteOffset")
         val length = nonNegative(view, "byteLength")
         if (offset.toLong() + length > bytes.size) throw IOException("Buffer view $id is out of bounds")
-        return bytes.copyOfRange(offset, offset + length)
+        return BinarySlice(bytes.payload, offset, length)
     }
 
     /** Returns an image or shader payload, preferring its binary extension binding to a placeholder URI. */
-    fun payload(document: GltfDocument, node: ObjectNode): ByteArray {
+    fun payload(document: GltfDocument, node: ObjectNode): ByteArray = payloadSlice(document, node).read()
+
+    /** Resolves an image or shader to a binary range. */
+    fun payloadSlice(document: GltfDocument, node: ObjectNode): BinarySlice {
         val binding = binaryBinding(node)
         if (binding != null) {
             val viewId = binding.get("bufferView")?.textValue()
                 ?: throw IOException("Missing bufferView ID in $BINARY_EXTENSION")
-            return view(document, viewId)
+            return viewSlice(document, viewId)
         }
-        return GltfIo.bytesFor(document, node) ?: throw IOException("Missing image or shader payload")
+        val payload = GltfIo.payloadFor(document, node) ?: throw IOException("Missing image or shader payload")
+        return BinarySlice(payload, 0, payload.size)
     }
 
     /** Returns the legacy binding, if present, or reports a malformed extension payload. */
@@ -76,8 +88,11 @@ internal object LegacyResources {
     }
 
     /** Reads the MIME type and dimensions of a PNG or JPEG without decoding its pixels. */
-    fun imageMetadata(bytes: ByteArray, binding: ObjectNode) {
-        MemoryCacheImageInputStream(bytes.inputStream()).use { input ->
+    fun imageMetadata(bytes: ByteArray, binding: ObjectNode) = imageMetadata(bytes.inputStream(), binding)
+
+    /** Reads image metadata from a stream owned by the caller. */
+    fun imageMetadata(bytes: InputStream, binding: ObjectNode) {
+        MemoryCacheImageInputStream(bytes).use { input ->
             val readers = ImageIO.getImageReaders(input)
             if (!readers.hasNext()) throw IOException("Cannot identify a glTF 1.0 image")
             val reader = readers.next()

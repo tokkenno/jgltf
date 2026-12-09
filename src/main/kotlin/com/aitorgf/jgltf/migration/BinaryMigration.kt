@@ -1,6 +1,5 @@
 package com.aitorgf.jgltf.migration
 
-import com.aitorgf.jgltf.io.GltfIo
 import com.aitorgf.jgltf.model.GltfDocument
 import com.fasterxml.jackson.databind.node.ArrayNode
 import com.fasterxml.jackson.databind.node.ObjectNode
@@ -15,7 +14,7 @@ import java.nio.ByteOrder
  * It computes the bounds that glTF 2.0 requires for `POSITION` and animation inputs, rewrites `JOINTS_n`
  * data stored with other component types as unsigned shorts, and folds each skin's bind shape matrix into
  * its inverse bind matrices, since glTF 2.0 has no bind shape matrix. Rewritten data goes to one new buffer
- * embedded as a data URI; the original data is left in place.
+ * in the selected document storage; the original data is left in place.
  *
  * @param document migrated document, read through its typed accessors; its JSON is changed in place.
  * @param plan changes collected by the structural migration.
@@ -33,7 +32,7 @@ internal class BinaryMigration(private val document: GltfDocument, private val p
         if (data.size() == 0) return
         val buffers = document.json.withArrayProperty("buffers")
         val bufferIndex = buffers.size()
-        buffers.addObject().put("byteLength", data.size()).put("uri", GltfIo.dataUri("application/octet-stream", data.toByteArray()))
+        buffers.addObject().put("byteLength", data.size()).put("uri", document.bufferUri(data.toByteArray()))
         newViews.forEach { it.put("buffer", bufferIndex) }
     }
 

@@ -19,6 +19,7 @@ import com.aitorgf.jgltf.api.Gltf
 import com.aitorgf.jgltf.extensions.ExtensionRegistry
 import com.aitorgf.jgltf.extensions.draco.Draco
 import com.aitorgf.jgltf.extensions.draco.DracoExtension
+import com.aitorgf.jgltf.extensions.draco.DracoQuantization
 import java.nio.file.Path
 
 /** Decodes Draco geometry and saves a standard copy and a compressed copy. */
@@ -29,7 +30,8 @@ fun convertModel(input: Path, outputDirectory: Path) {
     val editable = Draco.decompress(session.read(input))
     session.write(editable, outputDirectory.resolve("model-editable.glb"))
 
-    val compressed = Draco.compress(editable, keepFallback = false)
+    val quantization = DracoQuantization(positionBits = 14, normalBits = 10, texCoordBits = 12)
+    val compressed = Draco.compress(editable, quantization, keepFallback = false)
     session.write(compressed, outputDirectory.resolve("model-draco.glb"))
 }
 ```

@@ -1,7 +1,6 @@
 package com.aitorgf.jgltf.model.v1
 
 import com.aitorgf.jgltf.internal.codec.v1.LegacyResources
-import com.aitorgf.jgltf.io.GltfIo
 import com.aitorgf.jgltf.model.GltfDocument
 import com.fasterxml.jackson.databind.node.ObjectNode
 import java.io.IOException
@@ -37,7 +36,7 @@ class Gltf1Document internal constructor(private val document: GltfDocument) {
 
     /** Returns a copy of the logical bytes of a named buffer. */
     @Throws(IOException::class)
-    fun readBuffer(id: String): ByteArray = LegacyResources.buffer(document, id, requireObject(buffers, id)).copyOf()
+    fun readBuffer(id: String): ByteArray = LegacyResources.buffer(document, id, requireObject(buffers, id))
 
     /** Returns the bytes addressed by a named buffer view. */
     @Throws(IOException::class)
@@ -55,7 +54,7 @@ class Gltf1Document internal constructor(private val document: GltfDocument) {
     @Throws(IOException::class)
     fun setBuffer(id: String, bytes: ByteArray) {
         requireObject(buffers, id).apply {
-            put("uri", GltfIo.dataUri("application/octet-stream", bytes))
+            put("uri", document.bufferUri(bytes))
             put("byteLength", bytes.size)
         }
     }
@@ -64,13 +63,13 @@ class Gltf1Document internal constructor(private val document: GltfDocument) {
     @Throws(IOException::class)
     fun setImage(id: String, mimeType: String, bytes: ByteArray) {
         require(mimeType == "image/png" || mimeType == "image/jpeg") { "Expected a PNG or JPEG media type" }
-        replacePayload(requireObject(images, id), GltfIo.dataUri(mimeType, bytes))
+        replacePayload(requireObject(images, id), document.bufferUri(bytes, mimeType))
     }
 
     /** Replaces a shader's source while retaining its ID and type. */
     @Throws(IOException::class)
     fun setShader(id: String, source: String) {
-        replacePayload(requireObject(shaders, id), GltfIo.dataUri("text/plain", source.toByteArray(Charsets.UTF_8)))
+        replacePayload(requireObject(shaders, id), document.bufferUri(source.toByteArray(Charsets.UTF_8), "text/plain"))
     }
 
     /** Returns the named object or reports a missing resource. */

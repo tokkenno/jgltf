@@ -1,6 +1,8 @@
 package com.aitorgf.jgltf.migration
 
+import com.aitorgf.jgltf.api.GltfStorage
 import com.aitorgf.jgltf.extensions.ExtensionHandler
+import com.aitorgf.jgltf.io.BinaryPayload
 import com.aitorgf.jgltf.extensions.pointer
 import com.aitorgf.jgltf.internal.codec.v1.BINARY_BUFFER
 import com.aitorgf.jgltf.internal.codec.v1.BINARY_EXTENSION
@@ -30,7 +32,11 @@ import java.io.IOException
  * @param source glTF 1.0 document; it is not modified.
  * @param handlers glTF 2.0 extension handlers for the new document.
  */
-internal class Gltf1Migration(private val source: GltfDocument, private val handlers: Map<String, ExtensionHandler>) {
+internal class Gltf1Migration(
+    private val source: GltfDocument,
+    private val handlers: Map<String, ExtensionHandler>,
+    private val storage: GltfStorage,
+) {
     private val log = MigrationLog()
     private val root = source.json
     private val target = JsonNodeFactory.instance.objectNode()
@@ -77,9 +83,10 @@ internal class Gltf1Migration(private val source: GltfDocument, private val hand
         removeEmptyArrays()
 
         // Decode through a draft so that the binary changes precede the index snapshot of the final document.
-        BinaryMigration(GltfDocument(target, source.resources, binary), plan, log).run()
-        val migrated = GltfDocument(target, source.resources, binary, handlers, GltfVersion.V2_0)
-        return MigrationResult(migrated, log.diagnostics.toList())
+        source.copyWith(target, binary, handlers, GltfVersion.V2_0, storage).use { draft ->
+            BinaryMigration(draft, plan, log).run()
+            return MigrationResult(draft.copy(), log.diagnostics.toList())
+        }
     }
 
     /**
@@ -96,8 +103,8 @@ internal class Gltf1Migration(private val source: GltfDocument, private val hand
     }
 
     /** Returns the GLB 1 body if the source document has one. */
-    private fun binaryBody(): ByteArray? =
-        (root.path("buffers").get(BINARY_BUFFER) as? ObjectNode)?.let(source::binaryBytes)
+    private fun binaryBody(): BinaryPayload? =
+        (root.path("buffers").get(BINARY_BUFFER) as? ObjectNode)?.let(source::binaryPayload)
 
     /** Migrates `asset`; `profile` is dropped silently and a premultiplied alpha is reported. */
     private fun asset(document: LegacyObject) {
@@ -140,10 +147,10 @@ internal class Gltf1Migration(private val source: GltfDocument, private val hand
     }
 
     /** Migrates buffers and returns the GLB 1 body, which becomes buffer 0 without a URI. */
-    private fun buffers(document: LegacyObject): ByteArray? {
+    private fun buffers(document: LegacyObject): BinaryPayload? {
         val body = binaryBody()
         objects(document, "buffers") { id, buffer, out ->
-            val bytes = LegacyResources.buffer(source, id, buffer.node)
+            val bytes = LegacyResources.bufferSlice(source, id, buffer.node)
             buffer.ignore("byteLength", "type")
             if (body != null && id == BINARY_BUFFER) buffer.ignore("uri") else buffer.copy("uri", out)
             out.put("byteLength", bytes.size)

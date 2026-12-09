@@ -10,7 +10,6 @@ import com.aitorgf.jgltf.model.buffer.BufferView
 import com.aitorgf.jgltf.model.mesh.Mesh
 import com.aitorgf.jgltf.model.mesh.Primitive
 import com.aitorgf.jgltf.model.mesh.PrimitiveMode
-import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.ArrayNode
 import java.io.IOException
 import java.nio.file.Files
@@ -33,51 +32,59 @@ object Draco {
     @JvmStatic
     fun decompress(document: GltfDocument): GltfDocument {
         checkVersion(document)
-        val copy = document.copy()
-        val replaced = mutableListOf<Accessor>()
-        val compressedViews = mutableListOf<BufferView>()
-        for (mesh in copy.meshes) {
-            for (primitive in mesh.primitives) {
-                val payload = primitive.extensions?.get(name) ?: continue
-                val descriptor = DracoPrimitive.parse(copy, primitive.json, payload)
-                val decoded = codec.decode(descriptor.readBytes(), descriptor.ids)
-                compressedViews += descriptor.view
-                val attributes = primitive.attributes.orEmpty().toMutableMap()
-                for ((semantic, data) in decoded.attributes) {
-                    val source = attributes.getValue(semantic)
-                    if (source.count != data.values.size / data.width || source.type?.componentCount != data.width ||
-                        source.componentType != data.componentType
-                    ) throw IOException("Decoded Draco attribute $semantic does not match its accessor")
-                    replaced += source
-                    attributes[semantic] = DracoStorage.attribute(copy, semantic,
-                        data.copy(normalized = source.normalized == true), source, true)
+        return transform(document) { copy ->
+            val replaced = mutableListOf<Accessor>()
+            val compressedViews = mutableListOf<BufferView>()
+            for (mesh in copy.meshes) {
+                for (primitive in mesh.primitives) {
+                    val payload = primitive.extensions?.get(name) ?: continue
+                    val descriptor = DracoPrimitive.parse(copy, primitive.json, payload)
+                    val decoded = codec.decode(descriptor.readBytes(), descriptor.ids)
+                    compressedViews += descriptor.view
+                    val attributes = primitive.attributes.orEmpty().toMutableMap()
+                    for ((semantic, data) in decoded.attributes) {
+                        val source = attributes.getValue(semantic)
+                        if (source.count != data.values.size / data.width || source.type?.componentCount != data.width ||
+                            source.componentType != data.componentType
+                        ) throw IOException("Decoded Draco attribute $semantic does not match its accessor")
+                        replaced += source
+                        attributes[semantic] = DracoStorage.attribute(copy, semantic,
+                            data.copy(normalized = source.normalized == true), source, true)
+                    }
+                    val sourceIndices = primitive.indices
+                    if (primitive.mode != PrimitiveMode.TRIANGLE_STRIP && sourceIndices != null &&
+                        decoded.indices.size != sourceIndices.count
+                    ) throw IOException("Decoded Draco indices do not match their accessor")
+                    sourceIndices?.let(replaced::add)
+                    primitive.attributes = attributes
+                    primitive.indices = DracoStorage.indices(copy, decoded.indices, sourceIndices, true)
+                    if (primitive.mode == PrimitiveMode.TRIANGLE_STRIP) primitive.mode = PrimitiveMode.TRIANGLES
+                    primitive.extensions?.remove(name)
+                    if (primitive.extensions?.isEmpty == true) primitive.json.remove("extensions")
                 }
-                val sourceIndices = primitive.indices
-                if (primitive.mode != PrimitiveMode.TRIANGLE_STRIP && sourceIndices != null &&
-                    decoded.indices.size != sourceIndices.count
-                ) throw IOException("Decoded Draco indices do not match their accessor")
-                sourceIndices?.let(replaced::add)
-                primitive.attributes = attributes
-                primitive.indices = DracoStorage.indices(copy, decoded.indices, sourceIndices, true)
-                if (primitive.mode == PrimitiveMode.TRIANGLE_STRIP) primitive.mode = PrimitiveMode.TRIANGLES
-                primitive.extensions?.remove(name)
-                if (primitive.extensions?.isEmpty == true) primitive.json.remove("extensions")
             }
+            for (declaration in listOf("extensionsUsed", "extensionsRequired")) {
+                val names = copy.json.get(declaration) as? ArrayNode ?: continue
+                for (index in names.size() - 1 downTo 0) if (names[index].textValue() == name) names.remove(index)
+                if (names.isEmpty) copy.json.remove(declaration)
+            }
+            DracoCompaction.discardReplacedStorage(copy, replaced, compressedViews)
         }
-        for (declaration in listOf("extensionsUsed", "extensionsRequired")) {
-            val names = copy.json.get(declaration) as? ArrayNode ?: continue
-            for (index in names.size() - 1 downTo 0) if (names[index].textValue() == name) names.remove(index)
-            if (names.isEmpty) copy.json.remove(declaration)
-        }
-        DracoCompaction.discardReplacedStorage(copy, replaced, compressedViews)
-        return copy
     }
+
+    /** Compresses eligible primitives without applying quantization. */
+    @Throws(IOException::class)
+    @JvmStatic
+    @JvmOverloads
+    fun compress(document: GltfDocument, keepFallback: Boolean = true): GltfDocument =
+        compress(document, DracoQuantization(), keepFallback)
 
     /**
      * Returns an independent copy of [document] with eligible mesh primitives encoded as Draco.
      * Leaves other primitives intact and preserves the vertex correspondence of any data stored
      * outside Draco. Retains standard geometry for encoded primitives when [keepFallback] is
-     * true. Otherwise, declares Draco required when compression is applied.
+     * true. Otherwise, declares Draco required when compression is applied. [quantization] controls
+     * the precision of the floating-point attributes. Fallback data matches the decoded geometry.
      *
      * @throws IllegalArgumentException if [document] is not glTF 2.0 or already uses Draco.
      * @throws IOException if an eligible primitive cannot be encoded or serialized.
@@ -85,28 +92,32 @@ object Draco {
     @Throws(IOException::class)
     @JvmStatic
     @JvmOverloads
-    fun compress(document: GltfDocument, keepFallback: Boolean = true): GltfDocument {
+    fun compress(
+        document: GltfDocument,
+        quantization: DracoQuantization,
+        keepFallback: Boolean = true,
+    ): GltfDocument {
         checkVersion(document)
         require(!declares(document, "extensionsUsed") && !declares(document, "extensionsRequired") &&
             document.meshes.none { mesh -> mesh.primitives.any { it.extensions?.has(name) == true } }
         ) { "Document already uses Draco" }
-        val copy = document.copy()
-        val replaced = mutableListOf<Accessor>()
-        for (mesh in copy.meshes) {
-            for (primitive in mesh.primitives) {
-                val attributes = primitive.attributes.orEmpty()
-                if (!eligible(primitive, attributes)) continue
-                val sourceIndices = primitive.indices
-                val source = sourceGeometry(primitive, attributes)
-                val encoded = codec.encode(source)
-                val decoded = codec.decode(encoded.bytes, encoded.ids)
-                populate(primitive, decoded, encoded, keepFallback, attributes, sourceIndices)
-                replaced.addAll(attributes.values)
-                sourceIndices?.let(replaced::add)
+        return transform(document) { copy ->
+            val replaced = mutableListOf<Accessor>()
+            for (mesh in copy.meshes) {
+                for (primitive in mesh.primitives) {
+                    val attributes = primitive.attributes.orEmpty()
+                    if (!eligible(primitive, attributes)) continue
+                    val sourceIndices = primitive.indices
+                    val source = sourceGeometry(primitive, attributes)
+                    val encoded = codec.encode(source, quantization)
+                    val decoded = codec.decode(encoded.bytes, encoded.ids)
+                    populate(primitive, decoded, encoded, keepFallback, attributes, sourceIndices)
+                    replaced.addAll(attributes.values)
+                    sourceIndices?.let(replaced::add)
+                }
             }
+            DracoCompaction.discardReplacedStorage(copy, replaced)
         }
-        DracoCompaction.discardReplacedStorage(copy, replaced)
-        return copy
     }
 
     /**
@@ -180,22 +191,28 @@ object Draco {
         }
     }
 
+    /** Returns an independently owned transformed copy, cleaning up if the transformation fails. */
+    private fun transform(document: GltfDocument, action: (GltfDocument) -> Unit): GltfDocument {
+        val copy = document.copy()
+        try {
+            action(copy)
+            return copy
+        } catch (error: Throwable) {
+            try {
+                copy.close()
+            } catch (cleanup: IOException) {
+                error.addSuppressed(cleanup)
+            }
+            throw error
+        }
+    }
+
     /** Stages new resources on a copy and appends them only after a successful import. */
     private fun appendMesh(document: GltfDocument, configure: (Mesh) -> Unit): Mesh {
-        val copy = document.copy()
-        val mesh = copy.meshes.add()
-        configure(mesh)
-        val collections = listOf("buffers", "bufferViews", "accessors", "samplers", "images", "textures", "materials", "meshes")
-        for (key in collections) {
-            val from = copy.json.get(key) as? ArrayNode ?: continue
-            val start = document.json.path(key).size()
-            if (start < from.size()) {
-                val to = document.json.withArray(key)
-                for (index in start until from.size()) to.add(from[index])
-            }
-        }
-        for (key in listOf("extensionsUsed", "extensionsRequired")) {
-            copy.json.get(key)?.let { document.json.set<JsonNode>(key, it) }
+        document.copy().use { staged ->
+            configure(staged.meshes.add())
+            document.appendFrom(staged, listOf("buffers", "bufferViews", "accessors", "samplers",
+                "images", "textures", "materials", "meshes"))
         }
         return document.meshes[document.meshes.size - 1]
     }

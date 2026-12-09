@@ -10,12 +10,12 @@ internal object Glb {
     private const val BIN = 0x004e4942L
 
     /** Reads the container after the magic and version fields. */
-    fun read(input: InputStream): Pair<ByteArray, ByteArray?> {
+    fun read(input: InputStream, store: BinaryStore): Pair<BinaryPayload, BinaryPayload?> {
         var remaining = input.readUInt() - 12
         if (remaining < 8) throw IOException("Missing GLB JSON chunk")
 
-        var json: ByteArray? = null
-        var bin: ByteArray? = null
+        var json: BinaryPayload? = null
+        var bin: BinaryPayload? = null
         var index = 0
         while (remaining > 0) {
             if (remaining < 8) throw IOException("Incomplete GLB chunk header")
@@ -27,11 +27,11 @@ internal object Glb {
             when (type) {
                 JSON -> {
                     if (index != 0) throw IOException("Unexpected GLB JSON chunk")
-                    json = input.readSection(length)
+                    json = store.capture(input, length)
                 }
                 BIN -> {
                     if (index != 1) throw IOException("Unexpected GLB BIN chunk")
-                    bin = input.readSection(length)
+                    bin = store.capture(input, length)
                 }
                 else -> input.skipNBytes(length)
             }
@@ -42,22 +42,28 @@ internal object Glb {
     }
 
     /** Writes a GLB container, padding the JSON and BIN payloads to four-byte boundaries. */
-    fun write(output: OutputStream, json: ByteArray, bin: ByteArray?) {
-        val total = 12L + 8 + paddedSize(json) + (bin?.let { 8 + paddedSize(it) } ?: 0L)
+    fun write(output: OutputStream, json: BinaryPayload, bin: GlbBinaryChunk?) {
+        val total = 12L + 8 + paddedSize(json.size) + (bin?.let { 8 + paddedSize(it.size) } ?: 0L)
         if (total > 0xffff_ffffL) throw IOException("GLB exceeds the maximum container length")
         output.writeUInt(GLB_MAGIC)
         output.writeUInt(2)
         output.writeUInt(total)
-        output.writeChunk(JSON, json, 0x20)
-        if (bin != null) output.writeChunk(BIN, bin, 0)
+        output.writeChunk(JSON, json, json.size, 0x20)
+        if (bin != null) {
+            val padded = paddedSize(bin.size)
+            output.writeUInt(padded)
+            output.writeUInt(BIN)
+            bin.writeTo(output)
+            repeat((padded - bin.size).toInt()) { output.write(0) }
+        }
     }
 
     /** Writes the chunk header, payload, and padding using the supplied padding byte. */
-    private fun OutputStream.writeChunk(type: Long, bytes: ByteArray, padding: Int) {
-        val padded = paddedSize(bytes)
+    private fun OutputStream.writeChunk(type: Long, bytes: BinaryPayload, length: Int, padding: Int) {
+        val padded = paddedSize(length)
         writeUInt(padded)
         writeUInt(type)
-        write(bytes)
-        repeat((padded - bytes.size).toInt()) { write(padding) }
+        bytes.writeTo(this, length)
+        repeat((padded - length).toInt()) { write(padding) }
     }
 }

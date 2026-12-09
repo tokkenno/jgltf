@@ -39,7 +39,7 @@ internal object Gltf1Validator {
         }
 
         /** Converts resource access exceptions into diagnostics. */
-        fun checkResource(path: String, read: () -> ByteArray) {
+        fun checkResource(path: String, read: () -> Unit) {
             try {
                 read()
             } catch (error: IOException) {
@@ -73,9 +73,9 @@ internal object Gltf1Validator {
                     reference(node.get(field), "$path/$field", dictionary)
                 }
                 when (collection) {
-                    "buffers" -> checkResource(path) { LegacyResources.buffer(document, id, node) }
-                    "bufferViews" -> checkResource(path) { LegacyResources.view(document, id) }
-                    "images", "shaders" -> checkResource(path) { LegacyResources.payload(document, node) }
+                    "buffers" -> checkResource(path) { LegacyResources.bufferSlice(document, id, node) }
+                    "bufferViews" -> checkResource(path) { LegacyResources.viewSlice(document, id) }
+                    "images", "shaders" -> checkResource(path) { LegacyResources.payloadSlice(document, node) }
                     "scenes" -> references(node.get("nodes"), "$path/nodes", "nodes")
                     "nodes" -> {
                         references(node.get("children"), "$path/children", "nodes")

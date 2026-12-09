@@ -15,7 +15,9 @@ object Gltf {
 
     /** Creates a session that uses the supplied extension registry. */
     @JvmStatic
-    fun withExtensions(registry: ExtensionRegistry): GltfSession = GltfSession(registry)
+    @JvmOverloads
+    fun withExtensions(registry: ExtensionRegistry, storage: GltfStorage = GltfStorage.MEMORY): GltfSession =
+        GltfSession(registry, storage)
 
     /** Creates an empty document in the selected version using the default session. */
     @JvmStatic

@@ -12,7 +12,7 @@
 #include "draco/attributes/geometry_attribute.h"
 #include "draco/compression/config/compression_shared.h"
 #include "draco/compression/decode.h"
-#include "draco/compression/encode.h"
+#include "draco/compression/expert_encode.h"
 #include "draco/core/encoder_buffer.h"
 #include "draco/mesh/mesh.h"
 
@@ -280,7 +280,7 @@ Java_com_aitorgf_jgltf_extensions_draco_NativeDracoCodec_decodeNative(
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_aitorgf_jgltf_extensions_draco_NativeDracoCodec_encodeNative(
-    JNIEnv* env, jobject, jbyteArray input, jintArray attribute_ids) {
+    JNIEnv* env, jobject, jbyteArray input, jintArray attribute_ids, jintArray quantization_bits) {
   try {
     const auto bytes = ReadBytes(env, input);
     Input request(bytes);
@@ -305,10 +305,20 @@ Java_com_aitorgf_jgltf_extensions_draco_NativeDracoCodec_encodeNative(
       ReadAttribute(&mesh, &request);
       ids[index] = mesh.attribute(index)->unique_id();
     }
-    draco::Encoder encoder;
+    if (static_cast<size_t>(env->GetArrayLength(quantization_bits)) != ids.size()) {
+      throw std::runtime_error("Invalid Draco quantization descriptor");
+    }
+    std::vector<jint> bits(ids.size());
+    env->GetIntArrayRegion(quantization_bits, 0, bits.size(), bits.data());
+    if (env->ExceptionCheck()) return nullptr;
+    draco::ExpertEncoder encoder(mesh);
     encoder.SetEncodingMethod(draco::MESH_SEQUENTIAL_ENCODING);
+    for (size_t index = 0; index < bits.size(); ++index) {
+      if (bits[index] < 0 || bits[index] > 30) throw std::runtime_error("Invalid Draco quantization bit count");
+      if (bits[index] > 0) encoder.SetAttributeQuantization(index, bits[index]);
+    }
     draco::EncoderBuffer buffer;
-    const auto status = encoder.EncodeMeshToBuffer(mesh, &buffer);
+    const auto status = encoder.EncodeToBuffer(&buffer);
     if (!status.ok()) throw std::runtime_error(status.error_msg());
     env->SetIntArrayRegion(attribute_ids, 0, ids.size(), ids.data());
     return WriteBytes(env, buffer.data(), buffer.size());

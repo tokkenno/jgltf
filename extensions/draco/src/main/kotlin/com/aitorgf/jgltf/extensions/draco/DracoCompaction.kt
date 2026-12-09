@@ -1,12 +1,11 @@
 package com.aitorgf.jgltf.extensions.draco
 
+import com.aitorgf.jgltf.api.GltfStorage
 import com.aitorgf.jgltf.model.GltfDocument
 import com.aitorgf.jgltf.model.accessor.Accessor
 import com.aitorgf.jgltf.model.buffer.BufferView
 import com.fasterxml.jackson.databind.JsonNode
-import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.util.Base64
 import java.util.Collections
 import java.util.IdentityHashMap
 
@@ -89,20 +88,27 @@ internal object DracoCompaction {
     /** Copies retained ranges into a compact buffer and points unreferenced views at a shared byte. */
     private fun repack(views: List<BufferView>, removed: Set<JsonNode>) {
         val buffer = views.first().buffer!!
-        val source = buffer.readBytes()
-        val output = ByteArrayOutputStream()
-        output.write(ByteArray(4))
-        for (view in views) {
-            if (view.json in removed) continue
-            val offset = view.byteOffset ?: 0
-            val length = view.byteLength ?: throw IOException("Missing buffer view byte length")
-            if (offset < 0 || length <= 0 || offset.toLong() + length > source.size) {
-                throw IOException("Cannot repack an invalid buffer view")
+        val sourceLength = buffer.byteLength ?: throw IOException("Missing buffer length")
+        val memoryBytes = if (buffer.document.storage == GltfStorage.MEMORY) buffer.readBytes() else null
+        buffer.replaceBytes { output ->
+            output.write(ByteArray(4))
+            var size = 4
+            for (view in views) {
+                if (view.json in removed) continue
+                val offset = view.byteOffset ?: 0
+                val length = view.byteLength ?: throw IOException("Missing buffer view byte length")
+                if (offset < 0 || length <= 0 || offset.toLong() + length > sourceLength) {
+                    throw IOException("Cannot repack an invalid buffer view")
+                }
+                // Preserve the original offset modulo four, including offsets for index and sparse data.
+                val padding = (offset - size) and 3
+                if (size.toLong() + padding + length > Int.MAX_VALUE) throw IOException("Draco buffer is too large")
+                repeat(padding) { output.write(0) }
+                view.byteOffset = size + padding
+                if (memoryBytes == null) buffer.writeTo(output, offset, length)
+                else output.write(memoryBytes, offset, length)
+                size += padding + length
             }
-            // Preserve the original offset modulo four, including offsets for index and sparse data.
-            while ((output.size() and 3) != (offset and 3)) output.write(0)
-            view.byteOffset = output.size()
-            output.write(source, offset, length)
         }
         for (view in views) {
             if (view.json !in removed) continue
@@ -111,7 +117,5 @@ internal object DracoCompaction {
             view.byteStride = null
             view.target = null
         }
-        buffer.byteLength = output.size()
-        buffer.uri = "data:application/octet-stream;base64,${Base64.getEncoder().encodeToString(output.toByteArray())}"
     }
 }

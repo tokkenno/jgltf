@@ -6,8 +6,7 @@ import com.aitorgf.jgltf.model.accessor.ComponentType
 import com.aitorgf.jgltf.model.buffer.Buffer
 import com.aitorgf.jgltf.model.buffer.BufferView
 import java.io.IOException
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import com.aitorgf.jgltf.io.BinaryReader
 
 /** Decodes accessor data, including matrix padding, normalization, and sparse overrides. */
 internal object AccessorReader {
@@ -15,6 +14,16 @@ internal object AccessorReader {
 
     /** Decodes the accessor into a flat component array, optionally applying normalization. */
     fun read(accessor: Accessor, normalize: Boolean = true): DoubleArray {
+        val readers = mutableMapOf<Buffer, BinaryReader>()
+        try {
+            return read(accessor, normalize, readers)
+        } finally {
+            readers.values.forEach(BinaryReader::close)
+        }
+    }
+
+    /** Reads the accessor with its backing readers scoped to the public read operation. */
+    private fun read(accessor: Accessor, normalize: Boolean, cache: MutableMap<Buffer, BinaryReader>): DoubleArray {
         val layout = ElementLayout(accessor.type ?: fail("Missing accessor type"), accessor.componentType ?: fail("Missing componentType"))
         val count = accessor.count?.takeIf { it > 0 } ?: fail("Invalid accessor count")
         val components = layout.type.componentCount
@@ -23,14 +32,13 @@ internal object AccessorReader {
         if (accessor.normalized == true && layout.component in setOf(ComponentType.UNSIGNED_INT, ComponentType.FLOAT)) {
             fail("Invalid normalized componentType")
         }
-        val cache = mutableMapOf<Buffer, ByteBuffer>()
         /** Reuses the source buffer and creates a checked view for this accessor range. */
         fun data(view: BufferView, offset: Int, size: Int, element: ElementLayout, strided: Boolean): AccessorData {
             val buffer = view.buffer ?: fail("Missing buffer")
             val bytes = cache.getOrPut(buffer) {
-                val payload = accessor.document.bufferBytes(buffer) ?: fail("Buffer payload unavailable")
+                val payload = accessor.document.bufferPayload(buffer) ?: fail("Buffer payload unavailable")
                 val length = buffer.byteLength?.takeIf { it in 1..payload.size } ?: fail("Invalid buffer byteLength")
-                ByteBuffer.wrap(payload, 0, length).order(ByteOrder.LITTLE_ENDIAN)
+                payload.reader(length)
             }
             return dataRange(bytes, view, offset, size, element, strided)
         }
@@ -85,7 +93,7 @@ internal object AccessorReader {
 
     /** Creates a checked binary accessor view with the effective stride and byte offset. */
     internal fun dataRange(
-        bytes: ByteBuffer,
+        bytes: BinaryReader,
         view: BufferView,
         offset: Int,
         count: Int,
@@ -102,7 +110,7 @@ internal object AccessorReader {
         if (!strided && (view.json.has("byteStride") || view.json.has("target"))) {
             fail("Sparse bufferView cannot declare byteStride or target")
         }
-        if (viewOffset < 0 || viewLength <= 0 || viewOffset.toLong() + viewLength > bytes.limit() ||
+        if (viewOffset < 0 || viewLength <= 0 || viewOffset.toLong() + viewLength > bytes.length ||
             !fits(offset, viewOffset, viewLength, count, layout, stride)
         ) {
             fail("Accessor range or alignment is invalid")

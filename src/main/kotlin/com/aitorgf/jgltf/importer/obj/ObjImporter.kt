@@ -3,12 +3,10 @@ package com.aitorgf.jgltf.importer.obj
 import com.aitorgf.jgltf.api.DirectoryResourceResolver
 import com.aitorgf.jgltf.api.GltfSession
 import com.aitorgf.jgltf.api.ResourceResolver
-import com.aitorgf.jgltf.io.GltfIo
+import com.aitorgf.jgltf.io.BinaryAppender
 import com.aitorgf.jgltf.model.GltfDocument
 import com.aitorgf.jgltf.model.GltfVersion
 import com.aitorgf.jgltf.model.material.Material
-import com.fasterxml.jackson.databind.JsonNode
-import com.fasterxml.jackson.databind.node.ArrayNode
 import java.io.IOException
 import java.io.InputStream
 import java.net.URI
@@ -55,28 +53,23 @@ class ObjImporter @JvmOverloads constructor(
             definitions[name]?.singleOrNull() ?: throw IOException("Undefined or ambiguous MTL material '$name'")
         }
         if (selected.isEmpty()) return emptyMap()
-        val staged = document.copy()
-        val buffer = staged.buffers.add()
-        val binary = BinaryBuilder(staged, buffer)
-        val builder = PbrMaterialBuilder(staged, TextureCache(staged, binary, context), context)
-        selected.forEach { (name, definition) -> builder.build(name, definition) }
-        val bytes = binary.finish()
-        if (bytes.isEmpty()) {
-            val buffers = staged.json.withArray("buffers")
-            buffers.remove(buffers.size() - 1)
-        } else {
-            buffer.uri = GltfIo.dataUri("application/octet-stream", bytes)
-        }
         val firstMaterial = document.materials.size
-        for (key in listOf("buffers", "bufferViews", "samplers", "images", "textures", "materials")) {
-            val from = staged.json.get(key) as? ArrayNode ?: continue
-            val start = document.json.path(key).size()
-            if (start < from.size()) {
-                val to = document.json.withArray(key)
-                for (index in start until from.size()) to.add(from[index])
+        document.copy().use { staged ->
+            val buffer = staged.buffers.add()
+            val payload = staged.store.write { output ->
+                val binary = BinaryBuilder(staged, buffer, BinaryAppender(output))
+                val builder = PbrMaterialBuilder(staged, TextureCache(staged, binary, context), context)
+                selected.forEach { (name, definition) -> builder.build(name, definition) }
+                binary.finish()
             }
+            if (payload.size == 0) {
+                val buffers = staged.json.withArray("buffers")
+                buffers.remove(buffers.size() - 1)
+            } else {
+                staged.assignBuffer(buffer, payload)
+            }
+            document.appendFrom(staged, listOf("buffers", "bufferViews", "samplers", "images", "textures", "materials"))
         }
-        staged.json.get("extensionsUsed")?.let { document.json.set<JsonNode>("extensionsUsed", it) }
         val logger = Logger.getLogger(ObjImporter::class.java.name)
         for (warning in context.warnings) {
             val location = warning.line?.let { "${warning.source}:$it" } ?: warning.source
@@ -129,7 +122,7 @@ class ObjImporter @JvmOverloads constructor(
             }
         }
         val handlers = session.registry.snapshot(GltfVersion.V2_0.assetVersion)
-        val document = GltfAssembler(handlers, context, source).assemble(model, library)
+        val document = GltfAssembler(handlers, context, source, session.storage).assemble(model, library)
         return ObjImportResult(document, context.warnings.toList())
     }
 }
